@@ -312,6 +312,10 @@ class AnalysisController extends Controller
             $data['error_message'] = $prediction->error_message;
         }
         $data['queued_at'] = $prediction->queued_at?->toIso8601String();
+        $data['processing_started_at'] = $prediction->processing_started_at?->toIso8601String();
+        if ($prediction->expected_output_files_count !== null) {
+            $data['expected_output_files_count'] = (int) $prediction->expected_output_files_count;
+        }
 
         // Add queue info if pending
         if ($prediction->status === 'pending') {
