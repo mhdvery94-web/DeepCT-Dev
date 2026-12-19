@@ -33,6 +33,6 @@ export function filterPredictionFrames(frames: PredictionFrame[], filter: FrameF
   return frames.filter((frame) => filter === "all" || frame.kind === filter);
 }
 
-export function framePreviewUrl(predictionId: string | number, frame: PredictionFrame, size: 128 | 1024): string {
+export function framePreviewUrl(predictionId: string | number, frame: PredictionFrame, size: 128 | 512 | 1024): string {
   return "/api/backend/predictions/" + encodeURIComponent(String(predictionId)) + "/frames/" + encodeURIComponent(frame.name) + "/preview?kind=" + frame.kind + "&size=" + size;
 }

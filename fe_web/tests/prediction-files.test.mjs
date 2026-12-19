@@ -42,13 +42,26 @@ test("mixed selections, duplicates, unnumbered frames and empty inputs are refus
   assert.throws(() => validatePredictionFiles([new File([], "scan.zip")]), /Empty/);
 });
 
-test("file-size limits are enforced before reading TIFF bytes", () => {
-  const oversized = frame("frame_001.tif");
-  Object.defineProperty(oversized, "size", { value: 50 * 1024 ** 2 + 1 });
-  assert.throws(() => validatePredictionFiles([oversized, frame("frame_003.tif")]), /50 MB/);
-  const archive = frame("scan.zip");
-  Object.defineProperty(archive, "size", { value: 2 * 1024 ** 3 + 1 });
-  assert.throws(() => validatePredictionFiles([archive]), /2 GB/);
+test("direct ZIP uploads have no fixed cap while raw multi-TIFF bundling enforces 4 GiB 32-bit ZIP header limit", () => {
+  const largeZip = frame("bench_2.3GB.zip");
+  Object.defineProperty(largeZip, "size", { value: 3 * 1024 ** 3 });
+  assert.equal(validatePredictionFiles([largeZip]), "zip");
+
+  const hugeTiff = frame("frame_001.tif");
+  Object.defineProperty(hugeTiff, "size", { value: 4 * 1024 ** 3 });
+  assert.throws(() => validatePredictionFiles([hugeTiff, frame("frame_003.tif")]), /4 GB/);
+});
+
+test("multi-TIFF bundling works on plain HTTP origins where crypto.subtle is unavailable", async () => {
+  const originalCrypto = globalThis.crypto;
+  Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true });
+  try {
+    const out = await preparePredictionArchive([frame("slice_001.tif"), frame("slice_003.tif")]);
+    assert.match(out.name, /^ct-frames-[0-9a-f]{16}\.zip$/);
+    assert.ok(out.size > 0);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", { value: originalCrypto, configurable: true });
+  }
 });
 
 test("preparation can be paused between bounded reads", async () => {

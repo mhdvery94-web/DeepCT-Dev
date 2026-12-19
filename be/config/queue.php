@@ -80,8 +80,10 @@ return [
             'driver' => 'redis',
             'connection' => env('REDIS_QUEUE_CONNECTION', 'default'),
             'queue' => env('REDIS_QUEUE', 'default'),
-            'retry_after' => (int) env('REDIS_QUEUE_RETRY_AFTER', 90),
-            'block_for' => null,
+            // CT jobs can run for 7200 seconds. Never release their lease early,
+            // matching the database queue safeguard.
+            'retry_after' => max(7260, (int) env('REDIS_QUEUE_RETRY_AFTER', 7260)),
+            'block_for' => 5,
             'after_commit' => false,
         ],
 

@@ -185,7 +185,8 @@ class ModelCatalogSync
                 $missingQuery->whereNotIn('slug', $seen);
             }
 
-            foreach ((clone $missingQuery)->lockForUpdate()->get() as $missingModel) {
+            $missingModels = (clone $missingQuery)->lockForUpdate()->get();
+            foreach ($missingModels as $missingModel) {
                 app(ModelAdmission::class)->assertIdle($missingModel);
             }
             $missing = $missingQuery->update([
@@ -196,6 +197,17 @@ class ModelCatalogSync
                 'health_check_reason' => ModelHealthChecker::REASON_MODEL_MISSING,
                 'synced_at' => now(),
             ]);
+
+            foreach ($missingModels as $missingModel) {
+                if ($missingModel->status !== 'offline') {
+                    Notifier::modelWentOffline($missingModel, 'Model is absent from the AI server catalogue.');
+                }
+                RealtimeBroadcaster::emit(new \App\Events\ModelStatusChanged($missingModel->fresh() ?? $missingModel));
+            }
+
+            foreach ($models as $syncedModel) {
+                RealtimeBroadcaster::emit(new \App\Events\ModelStatusChanged($syncedModel));
+            }
 
             return compact('created', 'updated', 'missing', 'models');
         });

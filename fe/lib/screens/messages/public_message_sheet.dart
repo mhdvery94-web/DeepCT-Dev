@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../services/api_client.dart';
+import '../../services/locale_provider.dart';
 import '../../services/message_service.dart';
 import '../../theme/app_theme.dart';
 
@@ -102,6 +103,8 @@ class _PublicMessageSheetState extends State<PublicMessageSheet> {
   /// safe: the Navigator outlives every sheet it shows.
   Widget _buildDone(BuildContext context) {
     final navigator = Navigator.of(context);
+    String tr(String id, String en) =>
+        LocaleProvider.trFallbackEn(context, id: id, en: en);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -109,7 +112,10 @@ class _PublicMessageSheetState extends State<PublicMessageSheet> {
         const SizedBox(height: 12),
         const Icon(Icons.check_circle_outline, size: 44, color: AppTheme.success),
         const SizedBox(height: 16),
-        Text('Sent', style: Theme.of(context).textTheme.headlineSmall),
+        Text(
+          tr('Terkirim', 'Sent'),
+          style: Theme.of(context).textTheme.headlineSmall,
+        ),
         const SizedBox(height: 8),
         Text(
           _done!,
@@ -119,7 +125,7 @@ class _PublicMessageSheetState extends State<PublicMessageSheet> {
         const SizedBox(height: 20),
         ElevatedButton(
           onPressed: navigator.maybePop,
-          child: const Text('CLOSE'),
+          child: Text(tr('TUTUP', 'CLOSE')),
         ),
       ],
     );
@@ -128,6 +134,8 @@ class _PublicMessageSheetState extends State<PublicMessageSheet> {
   Widget _buildForm(BuildContext context) {
     // Same reason as _buildDone: resolved now, not at tap time.
     final navigator = Navigator.of(context);
+    String tr(String id, String en) =>
+        LocaleProvider.trFallbackEn(context, id: id, en: en);
 
     return Form(
       key: _formKey,
@@ -135,33 +143,58 @@ class _PublicMessageSheetState extends State<PublicMessageSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('IT Support', style: Theme.of(context).textTheme.headlineSmall),
+          Text(
+            tr('Dukungan IT', 'IT Support'),
+            style: Theme.of(context).textTheme.headlineSmall,
+          ),
           const SizedBox(height: 4),
           Text(
-            'Cannot sign in, or something is broken? Write it here and an '
-            'administrator will answer by email.',
+            tr(
+              'Tidak bisa masuk atau menemukan kendala? Tulis pesan di sini dan administrator akan membalas melalui email.',
+              'Cannot sign in, or something is broken? Write it here and an administrator will answer by email.',
+            ),
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 20),
 
           TextFormField(
             controller: _name,
-            decoration: const InputDecoration(labelText: 'Your name'),
-            validator: (v) =>
-                (v == null || v.trim().isEmpty) ? 'Name is required' : null,
+            decoration: InputDecoration(
+              labelText: tr('Nama Anda', 'Your name'),
+            ),
+            validator: (v) => (v == null || v.trim().isEmpty)
+                ? LocaleProvider.trFallbackEn(
+                    context,
+                    id: 'Nama wajib diisi',
+                    en: 'Name is required',
+                    listen: false,
+                  )
+                : null,
           ),
           const SizedBox(height: 16),
 
           TextFormField(
             controller: _email,
             keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(
-              labelText: 'Email we should reply to',
+            decoration: InputDecoration(
+              labelText: tr('Email untuk balasan', 'Email we should reply to'),
             ),
             validator: (v) {
-              if (v == null || v.trim().isEmpty) return 'Email is required';
+              if (v == null || v.trim().isEmpty) {
+                return LocaleProvider.trFallbackEn(
+                  context,
+                  id: 'Email wajib diisi',
+                  en: 'Email is required',
+                  listen: false,
+                );
+              }
               if (!v.contains('@') || !v.contains('.')) {
-                return 'Enter a valid email address';
+                return LocaleProvider.trFallbackEn(
+                  context,
+                  id: 'Masukkan alamat email yang valid',
+                  en: 'Enter a valid email address',
+                  listen: false,
+                );
               }
               return null;
             },
@@ -172,12 +205,21 @@ class _PublicMessageSheetState extends State<PublicMessageSheet> {
             controller: _body,
             minLines: 3,
             maxLines: 6,
-            decoration: const InputDecoration(
-              labelText: 'What is happening?',
-              hintText: 'What you did, what happened, and any error message',
+            decoration: InputDecoration(
+              labelText: tr('Kendala yang dialami', 'What is happening?'),
+              hintText: tr(
+                'Langkah yang dilakukan, kendala yang muncul, dan pesan galat jika ada',
+                'What you did, what happened, and any error message',
+              ),
             ),
-            validator: (v) =>
-                (v == null || v.trim().isEmpty) ? 'Describe the problem' : null,
+            validator: (v) => (v == null || v.trim().isEmpty)
+                ? LocaleProvider.trFallbackEn(
+                    context,
+                    id: 'Jelaskan kendala Anda',
+                    en: 'Describe the problem',
+                    listen: false,
+                  )
+                : null,
           ),
 
           if (_error != null) ...[
@@ -200,7 +242,7 @@ class _PublicMessageSheetState extends State<PublicMessageSheet> {
             children: [
               TextButton(
                 onPressed: navigator.maybePop,
-                child: const Text('CANCEL'),
+                child: Text(tr('BATAL', 'CANCEL')),
               ),
               const Spacer(),
               ElevatedButton(
@@ -214,7 +256,7 @@ class _PublicMessageSheetState extends State<PublicMessageSheet> {
                           color: Colors.white,
                         ),
                       )
-                    : const Text('SEND'),
+                    : Text(tr('KIRIM', 'SEND')),
               ),
             ],
           ),

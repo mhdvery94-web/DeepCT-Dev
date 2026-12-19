@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../models/activity_log.dart';
 import '../../models/pagination.dart';
 import '../../services/api_client.dart';
+import '../../services/locale_provider.dart';
 import '../../services/me_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/async_state_views.dart';
@@ -58,6 +59,17 @@ class _UserActivityScreenState extends State<UserActivityScreen> {
         _error = e.message;
         _isLoading = false;
       });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = LocaleProvider.trFallbackEn(
+          context,
+          id: 'Gagal memuat aktivitas: $e',
+          en: 'Failed to load activity: $e',
+          listen: false,
+        );
+        _isLoading = false;
+      });
     }
   }
 
@@ -69,6 +81,8 @@ class _UserActivityScreenState extends State<UserActivityScreen> {
   @override
   Widget build(BuildContext context) {
     final isNarrow = MediaQuery.of(context).size.width < 600;
+    String tr(String id, String en) =>
+        LocaleProvider.trFallbackEn(context, id: id, en: en);
 
     return Padding(
       padding: EdgeInsets.all(isNarrow ? 16 : 24),
@@ -79,13 +93,13 @@ class _UserActivityScreenState extends State<UserActivityScreen> {
             children: [
               Expanded(
                 child: Text(
-                  'My Activity',
+                  tr('Aktivitas Saya', 'My Activity'),
                   style: Theme.of(context).textTheme.titleLarge,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
               IconButton(
-                tooltip: 'Refresh',
+                tooltip: tr('Segarkan', 'Refresh'),
                 onPressed: _load,
                 icon: const Icon(Icons.refresh, size: 20),
               ),
@@ -93,20 +107,28 @@ class _UserActivityScreenState extends State<UserActivityScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Every action recorded against your account.',
+            tr(
+              'Riwayat tindakan yang tercatat pada akun Anda.',
+              'Every action recorded against your account.',
+            ),
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 16),
 
-          Expanded(child: _buildList()),
+          Expanded(child: _buildList(context)),
         ],
       ),
     );
   }
 
-  Widget _buildList() {
+  Widget _buildList(BuildContext context) {
+    String tr(String id, String en) =>
+        LocaleProvider.trFallbackEn(context, id: id, en: en);
+
     if (_isLoading) {
-      return const LoadingView(message: 'Loading your activity...');
+      return LoadingView(
+        message: tr('Memuat aktivitas Anda…', 'Loading your activity...'),
+      );
     }
 
     if (_error != null) {
@@ -114,7 +136,12 @@ class _UserActivityScreenState extends State<UserActivityScreen> {
     }
 
     if (_logs.isEmpty) {
-      return const EmptyView(message: 'No activity recorded yet');
+      return EmptyView(
+        message: tr(
+          'Belum ada aktivitas yang tercatat',
+          'No activity recorded yet',
+        ),
+      );
     }
 
     return Container(
@@ -125,12 +152,16 @@ class _UserActivityScreenState extends State<UserActivityScreen> {
       child: Column(
         children: [
           Expanded(
-            child: ListView.separated(
-              itemCount: _logs.length,
-              separatorBuilder: (_, _) => const Divider(height: 1),
-              itemBuilder: (context, index) => UserActivityTile(
-                activity: _logs[index],
-                showAbsoluteTime: true,
+            child: RefreshIndicator(
+              onRefresh: _load,
+              child: ListView.separated(
+                physics: const AlwaysScrollableScrollPhysics(),
+                itemCount: _logs.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (context, index) => UserActivityTile(
+                  activity: _logs[index],
+                  showAbsoluteTime: true,
+                ),
               ),
             ),
           ),

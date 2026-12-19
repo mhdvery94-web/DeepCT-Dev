@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import '../models/user_model.dart';
 import 'auth_service.dart';
+import 'reverb_client.dart';
 
 /// What to tell someone when signing in threw rather than answered.
 ///
@@ -64,25 +65,52 @@ class AuthProvider with ChangeNotifier {
 
   /// Logout
   Future<void> logout() async {
+    ReverbClient.instance.disconnect();
     await _authService.logout();
     _user = null;
     _errorMessage = null;
     notifyListeners();
   }
 
-  /// Check auth status on app start
-  Future<void> checkAuthStatus() async {
-    final isLoggedIn = await _authService.isLoggedIn();
-
-    if (isLoggedIn) {
-      final user = await _authService.getCurrentUser();
-      if (user != null) {
-        _user = user;
+  /// Refresh the current user profile from `/user` (e.g. when opening Account Settings).
+  Future<bool> refreshUser() async {
+    try {
+      final fresh = await _authService.getCurrentUser(
+        timeout: const Duration(seconds: 8),
+      );
+      if (fresh != null) {
+        _user = fresh;
         notifyListeners();
-      } else {
-        // Token invalid, logout
-        await logout();
+        return true;
       }
+    } catch (_) {
+      // Keep existing cached profile on transient failure.
+    }
+    return false;
+  }
+
+  /// Check auth status on app start (bounded & fault-tolerant so startup
+  /// splash can never stall waiting on network or keystore).
+  Future<void> checkAuthStatus() async {
+    try {
+      final isLoggedIn = await _authService.isLoggedIn();
+
+      if (isLoggedIn) {
+        final user = await _authService
+            .getCurrentUser(timeout: const Duration(seconds: 5))
+            .timeout(const Duration(seconds: 6), onTimeout: () => null);
+        if (user != null) {
+          _user = user;
+          notifyListeners();
+        } else {
+          // Token invalid or server unreachable at boot: clear locally without
+          // issuing a slow blocking POST /logout.
+          await _authService.clearLocalSession();
+          _user = null;
+        }
+      }
+    } catch (_) {
+      _user = null;
     }
   }
 

@@ -1,12 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../../theme/app_theme.dart';
+
 import '../../services/auth_provider.dart';
+import '../../services/locale_provider.dart';
+import '../../theme/app_theme.dart';
+import '../../widgets/animated_app_icon.dart';
+import '../../widgets/connection_status_dot.dart';
+import '../../widgets/loading_overlay.dart';
+import '../../widgets/privacy_policy_dialog.dart';
+import '../../widgets/scale_tap_button.dart';
+import '../../widgets/wave_header.dart';
 import '../admin/admin_shell.dart';
-import 'password_gate.dart';
 import '../messages/public_message_sheet.dart';
 import '../user/user_shell.dart';
+import 'access_denied_screen.dart';
+import 'password_gate.dart';
 
+/// Closed institutional authentication screen (`DeepCT-AI · BRIN`).
+///
+/// Strictly no Google Sign-In, no social providers, and no self-registration.
+/// Accounts are issued by an Administrator or requested via the landing page.
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
 
@@ -45,24 +58,23 @@ class _LoginPageState extends State<LoginPage> {
     if (!mounted) return;
 
     if (success) {
-      // Navigate based on role
-      if (authProvider.isAdmin) {
+      final user = authProvider.user;
+      if (user != null && !user.isActive) {
         Navigator.pushReplacement(
           context,
-          MaterialPageRoute(
-            // Behind the gate: an account still on the default password
-            // has to replace it before it reaches the console.
-            builder: (_) => const PasswordGate(child: AdminShell()),
-          ),
+          MaterialPageRoute(builder: (_) => const AccessDeniedScreen()),
         );
-      } else {
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => const PasswordGate(child: UserShell()),
-          ),
-        );
+        return;
       }
+
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PasswordGate(
+            child: authProvider.isAdmin ? const AdminShell() : const UserShell(),
+          ),
+        ),
+      );
     } else {
       setState(() {
         _hasError = true;
@@ -72,65 +84,179 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppTheme.surface,
-      // No AppBar on this screen, so nothing reserves room for the system
-      // status bar and the form would render under the clock and battery.
-      body: SafeArea(
-        child: LayoutBuilder(
+    final isLoading = context.watch<AuthProvider>().isLoading;
+    final isId = LocaleProvider.isIndonesian(context);
+
+    return LoadingOverlay(
+      visible: isLoading,
+      title: isId ? 'Memverifikasi akun' : 'Verifying account',
+      subtitle: isId
+          ? 'Menghubungkan ke server BRIN DeepCT-AI…'
+          : 'Connecting to BRIN DeepCT-AI server…',
+      child: Scaffold(
+        backgroundColor: AppColors.canvasLight,
+        body: LayoutBuilder(
           builder: (context, constraints) {
             final isMobile = constraints.maxWidth < 768;
-
             if (isMobile) {
-              return _buildMobileLayout();
-            } else {
-              return _buildDesktopLayout();
+              return _buildMobileLayout(context);
             }
+            return _buildDesktopLayout(context);
           },
         ),
       ),
     );
   }
 
-  Widget _buildMobileLayout() {
+  Widget _buildMobileLayout(BuildContext context) {
+    final topPadding = MediaQuery.paddingOf(context).top;
+
     return SingleChildScrollView(
-      child: Container(
-        color: AppTheme.surface,
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          children: [const SizedBox(height: 40), _buildFormContent()],
-        ),
+      child: Column(
+        children: [
+          WaveHeader(
+            height: 176 + topPadding,
+            padding: EdgeInsets.fromLTRB(20, 14 + topPadding, 20, 34),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    if (Navigator.canPop(context))
+                      IconButton(
+                        tooltip: LocaleProvider.tr(
+                          context,
+                          id: 'Kembali',
+                          en: 'Back',
+                        ),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 34,
+                        ),
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(
+                          Icons.arrow_back_rounded,
+                          color: Colors.white,
+                          size: 22,
+                        ),
+                      ),
+                    const Spacer(),
+                    const ConnectionStatusDot(darkBackground: true),
+                    const SizedBox(width: 6),
+                    const LanguageToggleChip(darkBackground: true),
+                  ],
+                ),
+                Row(
+                  children: [
+                    const AnimatedAppIcon(
+                      size: 46,
+                      showOrbitalRing: false,
+                      animate: false,
+                      darkBackground: true,
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'DeepCT-AI',
+                            style: AppTextStyles.urbanist(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                          Text(
+                            LocaleProvider.tr(
+                              context,
+                              id: 'Platform Prediksi Citra Riset BRIN',
+                              en: 'BRIN Research CT Prediction Platform',
+                            ),
+                            style: AppTextStyles.avenirNext(
+                              fontSize: 12,
+                              color: Colors.white.withValues(alpha: 0.78),
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+            child: Container(
+              padding: const EdgeInsets.all(22),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceCard,
+                borderRadius: AppRadius.cardBorder,
+                border: Border.all(color: AppColors.borderSubtle),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.navyPrimary.withValues(alpha: 0.06),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: _buildFormContent(compactHeader: true),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildDesktopLayout() {
-    return Row(
-      children: [
-        // Left Panel: Form Container (40%)
-        Expanded(
-          flex: 4,
-          child: Container(
-            color: AppTheme.surface,
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(40),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 400),
-                  child: _buildFormContent(),
+  Widget _buildDesktopLayout(BuildContext context) {
+    return SafeArea(
+      child: Row(
+        children: [
+          Expanded(
+            flex: 5,
+            child: Container(
+              color: AppColors.canvasLight,
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(40),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 430),
+                    child: Container(
+                      padding: const EdgeInsets.all(28),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceCard,
+                        borderRadius: AppRadius.cardBorder,
+                        border: Border.all(color: AppColors.borderSubtle),
+                        boxShadow: [
+                          BoxShadow(
+                            color: AppColors.navyPrimary.withValues(
+                              alpha: 0.06,
+                            ),
+                            blurRadius: 20,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: _buildFormContent(compactHeader: false),
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-
-        // Right Panel: Hero Image (60%)
-        Expanded(flex: 6, child: _buildHeroPanel()),
-      ],
+          Expanded(flex: 6, child: _buildHeroPanel()),
+        ],
+      ),
     );
   }
 
-  Widget _buildFormContent() {
+  Widget _buildFormContent({required bool compactHeader}) {
     final authProvider = Provider.of<AuthProvider>(context);
 
     return Form(
@@ -139,203 +265,308 @@ class _LoginPageState extends State<LoginPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Branding / Header
-          Row(
-            children: [
-              Image.asset('assets/branding/brin_logo.png', width: 40, height: 40),
-              const SizedBox(width: 12),
-              Text('BRIN', style: Theme.of(context).textTheme.headlineLarge),
-            ],
-          ),
-          const SizedBox(height: 32),
+          if (!compactHeader) ...[
+            Row(
+              children: [
+                const AnimatedAppIcon(
+                  size: 40,
+                  showOrbitalRing: false,
+                  animate: false,
+                  darkBackground: false,
+                ),
+                const SizedBox(width: 12),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'DeepCT-AI',
+                      style: Theme.of(context).textTheme.headlineMedium,
+                    ),
+                    Text(
+                      'BRIN DeepCT-AI Platform',
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                  ],
+                ),
+                const Spacer(),
+                const ConnectionStatusDot(darkBackground: false),
+              ],
+            ),
+            const SizedBox(height: 24),
+          ],
 
           Text(
-            'Institutional Access',
-            style: Theme.of(context).textTheme.displaySmall,
+            LocaleProvider.of(context, 'nav.login'),
+            style: Theme.of(context).textTheme.headlineLarge,
           ),
           const SizedBox(height: 8),
-          Text(
-            'Secure authentication gateway for authorized researchers.',
-            style: Theme.of(
-              context,
-            ).textTheme.bodySmall?.copyWith(color: AppTheme.textMuted),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              width: 36,
+              height: 3.5,
+              decoration: const BoxDecoration(
+                color: AppColors.tealAccent,
+                borderRadius: AppRadius.pillBorder,
+              ),
+            ),
           ),
-          const SizedBox(height: 4),
-          Container(width: 40, height: 4, color: AppTheme.primary),
-          const SizedBox(height: 32),
+          const SizedBox(height: 20),
 
-          // Email Field
-          Text('EMAIL ADDRESS', style: Theme.of(context).textTheme.labelMedium),
+          // Email / Researcher ID
+          Text(
+            LocaleProvider.tr(
+              context,
+              id: 'ID Periset / Email',
+              en: 'Researcher ID / Email',
+            ),
+            style: Theme.of(context).textTheme.labelLarge,
+          ),
           const SizedBox(height: 8),
           TextFormField(
             controller: _emailController,
             keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
             decoration: InputDecoration(
-              hintText: 'Enter your institutional email',
-              errorBorder: const OutlineInputBorder(
-                borderRadius: BorderRadius.zero,
-                borderSide: BorderSide(color: AppTheme.error, width: 2),
+              hintText: LocaleProvider.tr(
+                context,
+                id: 'nama@brin.go.id',
+                en: 'name@brin.go.id',
               ),
-              focusedErrorBorder: const OutlineInputBorder(
-                borderRadius: BorderRadius.zero,
-                borderSide: BorderSide(color: AppTheme.error, width: 2),
+              prefixIcon: const Icon(
+                Icons.alternate_email_rounded,
+                size: 19,
+                color: AppColors.textMuted,
               ),
             ),
             validator: (value) {
-              if (value == null || value.isEmpty) {
-                return 'Email is required';
+              final isId = LocaleProvider.isIndonesian(context, listen: false);
+              if (value == null || value.trim().isEmpty) {
+                return isId
+                    ? 'Email institusi wajib diisi'
+                    : 'Institutional email is required';
               }
               if (!value.contains('@')) {
-                return 'Enter a valid email';
+                return isId
+                    ? 'Masukkan format email yang valid'
+                    : 'Enter a valid email address';
               }
               return null;
             },
             onChanged: (_) {
               if (_hasError) {
-                setState(() {
-                  _hasError = false;
-                });
+                setState(() => _hasError = false);
                 authProvider.clearError();
               }
             },
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 18),
 
-          // Password Field
-          Text('PASSWORD', style: Theme.of(context).textTheme.labelMedium),
+          // Password
+          Text(
+            LocaleProvider.tr(context, id: 'Kata Sandi', en: 'Password'),
+            style: Theme.of(context).textTheme.labelLarge,
+          ),
           const SizedBox(height: 8),
           TextFormField(
             controller: _passwordController,
             obscureText: !_isPasswordVisible,
+            textInputAction: TextInputAction.done,
+            onFieldSubmitted: (_) => _handleLogin(),
             decoration: InputDecoration(
-              hintText: 'Enter your password',
-              errorBorder: const OutlineInputBorder(
-                borderRadius: BorderRadius.zero,
-                borderSide: BorderSide(color: AppTheme.error, width: 2),
+              hintText: LocaleProvider.tr(
+                context,
+                id: 'Masukkan kata sandi Anda',
+                en: 'Enter your password',
               ),
-              focusedErrorBorder: const OutlineInputBorder(
-                borderRadius: BorderRadius.zero,
-                borderSide: BorderSide(color: AppTheme.error, width: 2),
+              prefixIcon: const Icon(
+                Icons.lock_outline_rounded,
+                size: 19,
+                color: AppColors.textMuted,
               ),
               suffixIcon: IconButton(
+                tooltip: _isPasswordVisible
+                    ? LocaleProvider.tr(
+                        context,
+                        id: 'Sembunyikan sandi',
+                        en: 'Hide password',
+                      )
+                    : LocaleProvider.tr(
+                        context,
+                        id: 'Tampilkan sandi',
+                        en: 'Show password',
+                      ),
                 icon: Icon(
-                  _isPasswordVisible ? Icons.visibility_off : Icons.visibility,
-                  color: AppTheme.textMuted,
+                  _isPasswordVisible
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  color: AppColors.textMuted,
+                  size: 20,
                 ),
                 onPressed: () {
-                  setState(() {
-                    _isPasswordVisible = !_isPasswordVisible;
-                  });
+                  setState(() => _isPasswordVisible = !_isPasswordVisible);
                 },
               ),
             ),
             validator: (value) {
+              final isId = LocaleProvider.isIndonesian(context, listen: false);
               if (value == null || value.isEmpty) {
-                return 'Password is required';
+                return isId ? 'Kata sandi wajib diisi' : 'Password is required';
               }
               return null;
             },
             onChanged: (_) {
               if (_hasError) {
-                setState(() {
-                  _hasError = false;
-                });
+                setState(() => _hasError = false);
                 authProvider.clearError();
               }
             },
           ),
 
-          // Error Message
+          // Error Banner
           if (_hasError && authProvider.errorMessage != null)
             Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                authProvider.errorMessage!,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: AppTheme.error),
+              padding: const EdgeInsets.only(top: 14),
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.statusErrorLight,
+                  borderRadius: AppRadius.inputBorder,
+                  border: Border.all(
+                    color: AppColors.statusError.withValues(alpha: 0.5),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      authProvider.errorMessage!.toLowerCase().contains(
+                                'connect',
+                              ) ||
+                              authProvider.errorMessage!.toLowerCase().contains(
+                                'koneksi',
+                              ) ||
+                              authProvider.errorMessage!.toLowerCase().contains(
+                                'timeout',
+                              )
+                          ? Icons.wifi_off_rounded
+                          : Icons.error_outline_rounded,
+                      size: 18,
+                      color: AppColors.statusError,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        authProvider.errorMessage!,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: AppColors.statusError,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
 
-          const SizedBox(height: 32),
+          const SizedBox(height: 22),
 
-          // Submit Button
-          ElevatedButton(
-            onPressed: authProvider.isLoading ? null : _handleLogin,
-            style: ElevatedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              disabledBackgroundColor: AppTheme.textMuted,
+          // Primary CTA
+          ScaleTapButton(
+            onTap: authProvider.isLoading ? null : _handleLogin,
+            child: ElevatedButton(
+              onPressed: authProvider.isLoading ? null : _handleLogin,
+              style: ElevatedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+              ),
+              child: authProvider.isLoading
+                  ? Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            color: Colors.white,
+                            strokeWidth: 2,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          LocaleProvider.tr(
+                            context,
+                            id: 'Memverifikasi…',
+                            en: 'Verifying…',
+                          ),
+                        ),
+                      ],
+                    )
+                  : Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          LocaleProvider.tr(
+                            context,
+                            id: 'Masuk Aplikasi',
+                            en: 'Sign In',
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        const Icon(Icons.arrow_forward_rounded, size: 19),
+                      ],
+                    ),
             ),
-            child: authProvider.isLoading
-                ? Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          color: AppTheme.surface,
-                          strokeWidth: 2,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Text(
-                        'AUTHENTICATING...',
-                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          color: AppTheme.surface,
-                          letterSpacing: 1.2,
-                        ),
-                      ),
-                    ],
-                  )
-                : Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        'AUTHENTICATE',
-                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          color: AppTheme.surface,
-                          letterSpacing: 1.2,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      const Icon(Icons.arrow_forward, size: 20),
-                    ],
-                  ),
           ),
 
-          const SizedBox(height: 32),
+          const SizedBox(height: 14),
 
-          // Footer Links
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          // Crimson reset-password / contact-admin link
+          Center(
+            child: TextButton(
+              onPressed: () => showPublicMessageSheet(context),
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.crimsonAccent,
+              ),
+              child: Text(
+                LocaleProvider.tr(
+                  context,
+                  id: 'Ajukan Reset Kata Sandi (Hubungi Admin)',
+                  en: 'Request Password Reset (Contact Admin)',
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ),
+
+          const Divider(height: 22),
+
+          // Secondary links: Request Access + Privacy Policy
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
             children: [
               TextButton(
                 onPressed: () {
-                  // Navigate back to landing page
-                  Navigator.pop(context);
+                  if (Navigator.canPop(context)) Navigator.pop(context);
                 },
                 child: Text(
-                  'Request Access',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    decoration: TextDecoration.underline,
+                  LocaleProvider.tr(
+                    context,
+                    id: 'Ajukan Akses Riset',
+                    en: 'Request Access',
                   ),
                 ),
               ),
-              Text(' | ', style: Theme.of(context).textTheme.bodySmall),
+              Text('·', style: Theme.of(context).textTheme.bodySmall),
               TextButton(
-                // Opens the guest form, not the in-app one: the usual reason
-                // to press this is not being able to sign in.
-                onPressed: () => showPublicMessageSheet(context),
-                child: Text(
-                  'IT Support',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    decoration: TextDecoration.underline,
-                  ),
-                ),
+                onPressed: () => showPrivacyPolicyDialog(context),
+                child: Text(LocaleProvider.of(context, 'nav.privacy')),
               ),
             ],
           ),
+
+          const SizedBox(height: 4),
         ],
       ),
     );
@@ -343,75 +574,95 @@ class _LoginPageState extends State<LoginPage> {
 
   Widget _buildHeroPanel() {
     return Container(
-      color: AppTheme.textPrimary,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [AppColors.navyPrimary, AppColors.navySurface],
+        ),
+      ),
       child: Stack(
         children: [
-          // Base gradient
-          Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  AppTheme.primary,
-                  AppTheme.primaryDark,
-                  AppTheme.textPrimary,
-                ],
-              ),
-            ),
-          ),
-
-          // Pattern overlay
-          Positioned.fill(
-            child: Opacity(
-              opacity: 0.1,
-              child: Image.asset(
-                'assets/images/pattern.png',
-                repeat: ImageRepeat.repeat,
-                errorBuilder: (context, error, stackTrace) {
-                  return const SizedBox.shrink();
-                },
-              ),
-            ),
-          ),
-
-          // Content
-          Positioned(
-            bottom: 48,
-            right: 48,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 400),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    'Deep Learning Hub',
-                    style: Theme.of(context).textTheme.displayMedium?.copyWith(
-                      color: AppTheme.surface,
-                    ),
-                    textAlign: TextAlign.right,
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Empowering rigorous academic research through scalable neural network infrastructure.',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: AppTheme.surface.withValues(alpha: 0.9),
-                    ),
-                    textAlign: TextAlign.right,
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // BRIN Icon watermark
           Positioned(
             top: 48,
             right: 48,
-            child: Icon(
-              Icons.science,
-              size: 200,
-              color: AppTheme.surface.withValues(alpha: 0.05),
+            child: Opacity(
+              opacity: 0.14,
+              child: const BrandEmblem(size: 210, darkBackground: true),
+            ),
+          ),
+          Positioned(
+            top: 44,
+            left: 44,
+            child: Row(
+              children: [
+                Image.asset(
+                  'assets/branding/brin_logo.png',
+                  width: 34,
+                  height: 34,
+                ),
+                const SizedBox(width: 12),
+                const Text(
+                  'BRIN · PUSPIPTEK',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white70,
+                    letterSpacing: 1.4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            bottom: 52,
+            left: 44,
+            right: 44,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 5,
+                  ),
+                  decoration: const BoxDecoration(
+                    color: AppColors.crimsonAccent,
+                    borderRadius: AppRadius.pillBorder,
+                  ),
+                  child: Text(
+                    LocaleProvider.tr(
+                      context,
+                      id: 'PLATFORM RISET INTERNAL',
+                      en: 'INTERNAL RESEARCH PLATFORM',
+                    ),
+                    style: AppTextStyles.roleBadge(),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'DeepCT-AI · BRIN Platform',
+                  style: AppTextStyles.urbanist(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                    height: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  LocaleProvider.tr(
+                    context,
+                    id: 'Analisis, interpolasi, dan rekonstruksi citra tomografi komputer terintegrasi dengan komputasi GPU klaster BRIN.',
+                    en: 'CT image analysis, interpolation, and reconstruction integrated with BRIN GPU compute cluster.',
+                  ),
+                  style: TextStyle(
+                    fontSize: 15,
+                    color: Colors.white.withValues(alpha: 0.82),
+                    height: 1.55,
+                  ),
+                ),
+              ],
             ),
           ),
         ],

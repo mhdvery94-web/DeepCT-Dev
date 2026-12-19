@@ -1,0 +1,10 @@
+[Unit]
+Description=Run DeepCT GPU & PCIe Health Watchdog every 2 minutes
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=2min
+Unit=deepct-gpu-watchdog.service
+
+[Install]
+WantedBy=timers.target

@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 
 import '../../models/access_request.dart';
 import '../../models/pagination.dart';
 import '../../services/access_request_service.dart';
 import '../../services/api_client.dart';
+import '../../services/locale_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_dialog.dart';
 import '../../widgets/async_state_views.dart';
@@ -24,6 +28,8 @@ class AccessRequestsScreen extends StatefulWidget {
 
 class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
   final AccessRequestService _service = AccessRequestService();
+  final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounce;
 
   List<AccessRequest> _items = const [];
   Pagination _pagination = const Pagination.empty();
@@ -33,6 +39,8 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
   String? _error;
   int _page = 1;
   String? _statusFilter;
+  int _loadSeq = 0;
+  final Set<int> _busyIds = {};
 
   @override
   void initState() {
@@ -40,16 +48,28 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    final seq = ++_loadSeq;
     setState(() {
       _isLoading = true;
       _error = null;
     });
 
     try {
-      final result = await _service.list(page: _page, status: _statusFilter);
+      final result = await _service.list(
+        page: _page,
+        status: _statusFilter,
+        search: _searchController.text.trim(),
+      );
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _items = result.page.items;
         _pagination = result.page.pagination;
@@ -57,24 +77,40 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
         _isLoading = false;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _error = e.message;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted || seq != _loadSeq) return;
+      setState(() {
+        _error = LocaleProvider.tr(
+          context,
+          id: 'Gagal memuat permintaan akses: $e',
+          en: 'Failed to load access requests: $e',
+          listen: false,
+        );
         _isLoading = false;
       });
     }
   }
 
   Future<void> _approve(AccessRequest request) async {
+    if (_busyIds.contains(request.id)) return;
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
     final note = await _askForNote(
-      title: 'Approve ${request.fullName}',
-      body:
-          'This creates an account for ${request.email} straight away and '
-          'returns its one-time password.',
-      confirmLabel: 'APPROVE & CREATE ACCOUNT',
+      title: tr('Setujui ${request.fullName}', 'Approve ${request.fullName}'),
+      body: tr(
+        'Akun untuk ${request.email} akan langsung dibuat beserta kata sandi sementara.',
+        'This creates an account for ${request.email} straight away and returns its one-time password.',
+      ),
+      confirmLabel: tr('SETUJUI & BUAT AKUN', 'APPROVE & CREATE ACCOUNT'),
     );
 
-    if (note == null) return;
+    if (note == null || !mounted) return;
+    setState(() => _busyIds.add(request.id));
 
     try {
       final account = await _service.approve(request.id, note: note);
@@ -83,18 +119,27 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
       await _load();
     } on ApiException catch (e) {
       _toast(e.message, isError: true);
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(request.id));
     }
   }
 
   Future<void> _reject(AccessRequest request) async {
+    if (_busyIds.contains(request.id)) return;
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
     final note = await _askForNote(
-      title: 'Reject ${request.fullName}',
-      body: 'No account is created. The reason is kept on the record.',
-      confirmLabel: 'REJECT',
+      title: tr('Tolak ${request.fullName}', 'Reject ${request.fullName}'),
+      body: tr(
+        'Tidak ada akun yang dibuat. Alasan akan disimpan pada catatan.',
+        'No account is created. The reason is kept on the record.',
+      ),
+      confirmLabel: tr('TOLAK', 'REJECT'),
       destructive: true,
     );
 
-    if (note == null) return;
+    if (note == null || !mounted) return;
+    setState(() => _busyIds.add(request.id));
 
     try {
       await _service.reject(request.id, note: note);
@@ -102,31 +147,39 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
       await _load();
     } on ApiException catch (e) {
       _toast(e.message, isError: true);
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(request.id));
     }
   }
 
   Future<void> _delete(AccessRequest request) async {
+    if (_busyIds.contains(request.id)) return;
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
     final confirmed = await showAppAlertDialog<bool>(
       context: context,
-      title: 'Delete request',
+      title: tr('Hapus permintaan', 'Delete request'),
       content: Text(
-        'Remove the record for ${request.email}? Any account already '
-        'created from it is left alone.',
+        tr(
+          'Hapus data permintaan untuk ${request.email}? Akun yang sudah dibuat tidak ikut terhapus.',
+          'Remove the record for ${request.email}? Any account already created from it is left alone.',
+        ),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('CANCEL'),
+          child: Text(tr('BATAL', 'CANCEL')),
         ),
         ElevatedButton(
           onPressed: () => Navigator.pop(context, true),
           style: ElevatedButton.styleFrom(backgroundColor: AppTheme.error),
-          child: const Text('DELETE'),
+          child: Text(tr('HAPUS', 'DELETE')),
         ),
       ],
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
+    setState(() => _busyIds.add(request.id));
 
     try {
       await _service.delete(request.id);
@@ -134,18 +187,20 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
       await _load();
     } on ApiException catch (e) {
       _toast(e.message, isError: true);
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(request.id));
     }
   }
 
-  /// Returns the note, or null if the admin backed out. An empty string is a
-  /// valid answer — it means "no note", not "cancel".
   Future<String?> _askForNote({
     required String title,
     required String body,
     required String confirmLabel,
     bool destructive = false,
   }) async {
-    final controller = TextEditingController();
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
+    var noteText = '';
 
     final result = await showAppAlertDialog<String>(
       context: context,
@@ -157,11 +212,11 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
           Text(body, style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 16),
           TextField(
-            controller: controller,
             maxLines: 2,
-            decoration: const InputDecoration(
-              labelText: 'Note (optional)',
-              hintText: 'Kept on the record',
+            onChanged: (v) => noteText = v,
+            decoration: InputDecoration(
+              labelText: tr('Catatan (opsional)', 'Note (optional)'),
+              hintText: tr('Disimpan pada riwayat', 'Kept on the record'),
             ),
           ),
         ],
@@ -169,10 +224,10 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('CANCEL'),
+          child: Text(tr('BATAL', 'CANCEL')),
         ),
         ElevatedButton(
-          onPressed: () => Navigator.pop(context, controller.text),
+          onPressed: () => Navigator.pop(context, noteText),
           style: destructive
               ? ElevatedButton.styleFrom(backgroundColor: AppTheme.error)
               : null,
@@ -181,35 +236,88 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
       ],
     );
 
-    controller.dispose();
     return result;
   }
 
-  /// The password exists in readable form exactly once, here.
   Future<void> _showCredentials(ApprovedAccount account) {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
     return showAppAlertDialog<void>(
       context: context,
-      title: 'Account created',
+      title: tr('Akun dibuat', 'Account created'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Pass these to ${account.name}. The password is not stored in '
-            'readable form and cannot be shown again.',
+            tr(
+              'Berikan kredensial ini kepada ${account.name}. Kata sandi sementara hanya ditampilkan sekali.',
+              'Pass these to ${account.name}. The password is not stored in readable form and cannot be shown again.',
+            ),
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 16),
           const SizedBox(height: 8),
           _CredentialRow(label: 'Email', value: account.email),
           const SizedBox(height: 8),
-          _CredentialRow(label: 'Password', value: account.defaultPassword),
+          _CredentialRow(
+            label: tr('Kata Sandi', 'Password'),
+            value: account.defaultPassword,
+          ),
         ],
       ),
       actions: [
         ElevatedButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('DONE'),
+          child: Text(tr('SELESAI', 'DONE')),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showDetails(AccessRequest request) async {
+    String t(String k) => LocaleProvider.of(context, k, listen: false);
+    final fmt = DateFormat('dd MMM yyyy HH:mm');
+    await showAppAlertDialog<void>(
+      context: context,
+      title: request.fullName,
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _ReqDetailRow(t('col.firstName'), request.firstName),
+            _ReqDetailRow(t('col.lastName'), request.lastName),
+            _ReqDetailRow(t('col.email'), request.email),
+            _ReqDetailRow(t('col.phone'), request.phone ?? '—'),
+            _ReqDetailRow(t('col.institution'), request.institution),
+            _ReqDetailRow(t('col.reason'), request.reason ?? '—'),
+            _ReqDetailRow(t('col.status'), request.status.toUpperCase()),
+            _ReqDetailRow(
+              t('col.createdAt'),
+              request.createdAt != null
+                  ? fmt.format(request.createdAt!.toLocal())
+                  : '—',
+            ),
+            if (request.reviewerName != null)
+              _ReqDetailRow(
+                LocaleProvider.tr(
+                  context,
+                  id: 'Peninjau',
+                  en: 'Reviewer',
+                  listen: false,
+                ),
+                request.reviewerName!,
+              ),
+            if (request.reviewNote != null && request.reviewNote!.isNotEmpty)
+              _ReqDetailRow(t('col.reviewNote'), request.reviewNote!),
+          ],
+        ),
+      ),
+      actions: [
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(t('common.close')),
         ),
       ],
     );
@@ -228,6 +336,8 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
   @override
   Widget build(BuildContext context) {
     final isNarrow = MediaQuery.of(context).size.width < 600;
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
 
     return Padding(
       padding: EdgeInsets.all(isNarrow ? 16 : 24),
@@ -241,21 +351,27 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Access Requests',
+                      LocaleProvider.of(context, 'nav.accessRequests'),
                       style: Theme.of(context).textTheme.titleLarge,
                       overflow: TextOverflow.ellipsis,
                     ),
                     Text(
                       _pendingCount == 0
-                          ? 'Nothing awaiting review'
-                          : '$_pendingCount awaiting review',
+                          ? tr(
+                              'Tidak ada yang menunggu tinjauan',
+                              'Nothing awaiting review',
+                            )
+                          : tr(
+                              '$_pendingCount menunggu tinjauan',
+                              '$_pendingCount awaiting review',
+                            ),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
                 ),
               ),
               IconButton(
-                tooltip: 'Refresh',
+                tooltip: LocaleProvider.of(context, 'common.refresh'),
                 onPressed: _load,
                 icon: const Icon(Icons.refresh, size: 20),
               ),
@@ -263,14 +379,41 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
           ),
           const SizedBox(height: 12),
 
+          TextField(
+            controller: _searchController,
+            onChanged: (_) {
+              _searchDebounce?.cancel();
+              _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+                _page = 1;
+                _load();
+              });
+            },
+            decoration: InputDecoration(
+              hintText: LocaleProvider.of(context, 'common.searchPlaceholder'),
+              prefixIcon: const Icon(Icons.search_rounded, size: 18),
+              isDense: true,
+              suffixIcon: _searchController.text.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.close, size: 16),
+                      onPressed: () {
+                        _searchController.clear();
+                        _page = 1;
+                        _load();
+                      },
+                    ),
+            ),
+          ),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 8,
+            runSpacing: 8,
             children: [
-              for (final option in const [
-                (null, 'ALL'),
-                ('pending', 'PENDING'),
-                ('approved', 'APPROVED'),
-                ('rejected', 'REJECTED'),
+              for (final option in [
+                (null, LocaleProvider.of(context, 'common.all')),
+                ('pending', LocaleProvider.of(context, 'common.pending')),
+                ('approved', LocaleProvider.of(context, 'common.approved')),
+                ('rejected', LocaleProvider.of(context, 'common.rejected')),
               ])
                 _FilterChip(
                   label: option.$2,
@@ -295,7 +438,13 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
 
   Widget _buildBody() {
     if (_isLoading) {
-      return const LoadingView(message: 'Loading requests...');
+      return LoadingView(
+        message: LocaleProvider.tr(
+          context,
+          id: 'Memuat permintaan akses…',
+          en: 'Loading requests...',
+        ),
+      );
     }
 
     if (_error != null) {
@@ -303,8 +452,12 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
     }
 
     if (_items.isEmpty) {
-      return const EmptyView(
-        message: 'No access requests',
+      return EmptyView(
+        message: LocaleProvider.tr(
+          context,
+          id: 'Belum ada permintaan akses',
+          en: 'No access requests',
+        ),
         icon: Icons.how_to_reg_outlined,
       );
     }
@@ -312,14 +465,19 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
     return Column(
       children: [
         Expanded(
-          child: ListView.separated(
-            itemCount: _items.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 12),
-            itemBuilder: (context, index) => _RequestCard(
-              request: _items[index],
-              onApprove: () => _approve(_items[index]),
-              onReject: () => _reject(_items[index]),
-              onDelete: () => _delete(_items[index]),
+          child: RefreshIndicator(
+            onRefresh: _load,
+            child: ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(),
+              itemCount: _items.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 12),
+              itemBuilder: (context, index) => _RequestCard(
+                request: _items[index],
+                onDetails: () => _showDetails(_items[index]),
+                onApprove: () => _approve(_items[index]),
+                onReject: () => _reject(_items[index]),
+                onDelete: () => _delete(_items[index]),
+              ),
             ),
           ),
         ),
@@ -349,11 +507,13 @@ class _FilterChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return InkWell(
+      borderRadius: AppRadius.pillBorder,
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
         decoration: BoxDecoration(
           color: selected ? AppTheme.primary : AppTheme.surface,
+          borderRadius: AppRadius.pillBorder,
           border: Border.all(
             color: selected ? AppTheme.primary : AppTheme.border,
           ),
@@ -395,13 +555,22 @@ class _CredentialRow extends StatelessWidget {
           ),
         ),
         IconButton(
-          tooltip: 'Copy',
+          tooltip: LocaleProvider.tr(context, id: 'Salin', en: 'Copy'),
           visualDensity: VisualDensity.compact,
           onPressed: () {
             Clipboard.setData(ClipboardData(text: value));
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text('$label copied')));
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  LocaleProvider.tr(
+                    context,
+                    id: '$label disalin',
+                    en: '$label copied',
+                    listen: false,
+                  ),
+                ),
+              ),
+            );
           },
           icon: const Icon(Icons.copy, size: 15),
         ),
@@ -412,32 +581,48 @@ class _CredentialRow extends StatelessWidget {
 
 class _RequestCard extends StatelessWidget {
   final AccessRequest request;
+  final VoidCallback onDetails;
   final VoidCallback onApprove;
   final VoidCallback onReject;
   final VoidCallback onDelete;
 
   const _RequestCard({
     required this.request,
+    required this.onDetails,
     required this.onApprove,
     required this.onReject,
     required this.onDelete,
   });
 
-  (Color, String) get _statusStyle {
-    if (request.isApproved) return (AppTheme.success, 'APPROVED');
-    if (request.isRejected) return (AppTheme.error, 'REJECTED');
-    return (AppTheme.warning, 'PENDING');
+  (Color, String) _statusStyle(BuildContext context) {
+    if (request.isApproved) {
+      return (
+        AppTheme.success,
+        LocaleProvider.of(context, 'common.approved').toUpperCase(),
+      );
+    }
+    if (request.isRejected) {
+      return (
+        AppTheme.error,
+        LocaleProvider.of(context, 'common.rejected').toUpperCase(),
+      );
+    }
+    return (
+      AppTheme.warning,
+      LocaleProvider.of(context, 'common.pending').toUpperCase(),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final (color, label) = _statusStyle;
+    final (color, label) = _statusStyle(context);
 
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppTheme.surface,
-        border: Border.all(color: AppTheme.border),
+        color: AppColors.surfaceCard,
+        borderRadius: AppRadius.cardBorder,
+        border: Border.all(color: AppColors.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -458,6 +643,14 @@ class _RequestCard extends StatelessWidget {
                       style: Theme.of(context).textTheme.bodySmall,
                       overflow: TextOverflow.ellipsis,
                     ),
+                    if (request.phone != null && request.phone!.trim().isNotEmpty)
+                      Text(
+                        request.phone!,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: AppTheme.textMuted,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                   ],
                 ),
               ),
@@ -497,7 +690,7 @@ class _RequestCard extends StatelessWidget {
           if (request.reviewNote != null && request.reviewNote!.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(
-              'Note: ${request.reviewNote}',
+              '${LocaleProvider.of(context, 'col.reviewNote')}: ${request.reviewNote}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
@@ -505,38 +698,106 @@ class _RequestCard extends StatelessWidget {
           if (request.createdEmail != null) ...[
             const SizedBox(height: 8),
             Text(
-              'Account created: ${request.createdEmail}',
+              '${LocaleProvider.tr(context, id: 'Akun dibuat', en: 'Account created')}: ${request.createdEmail}',
               style: Theme.of(
                 context,
               ).textTheme.bodySmall?.copyWith(color: AppTheme.success),
             ),
           ],
 
-          const SizedBox(height: 12),
-          // Wrap, not Row: three actions do not fit a phone width.
+          const SizedBox(height: 10),
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: 6,
+            runSpacing: 6,
             children: [
+              OutlinedButton.icon(
+                onPressed: onDetails,
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  minimumSize: const Size(0, 34),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.info_outline_rounded, size: 15),
+                label: Text(
+                  LocaleProvider.of(context, 'common.details'),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
               if (request.isPending) ...[
                 ElevatedButton.icon(
                   onPressed: onApprove,
-                  icon: const Icon(Icons.check, size: 16),
-                  label: const Text('APPROVE'),
+                  style: ElevatedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    minimumSize: const Size(0, 34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: const Icon(Icons.check, size: 15),
+                  label: Text(
+                    LocaleProvider.of(context, 'common.approve'),
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 ),
                 OutlinedButton.icon(
                   onPressed: onReject,
-                  icon: const Icon(Icons.close, size: 16),
-                  label: const Text('REJECT'),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    minimumSize: const Size(0, 34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: const Icon(Icons.close, size: 15),
+                  label: Text(
+                    LocaleProvider.of(context, 'common.reject'),
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 ),
               ],
               TextButton.icon(
                 onPressed: onDelete,
-                icon: const Icon(Icons.delete_outline, size: 16),
-                label: const Text('DELETE'),
-                style: TextButton.styleFrom(foregroundColor: AppTheme.error),
+                icon: const Icon(Icons.delete_outline, size: 15),
+                label: Text(
+                  LocaleProvider.of(context, 'common.delete'),
+                  style: const TextStyle(fontSize: 12),
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.error,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                  minimumSize: const Size(0, 34),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReqDetailRow extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _ReqDetailRow(this.label, this.value);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 108,
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value.trim().isEmpty ? '—' : value,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
           ),
         ],
       ),

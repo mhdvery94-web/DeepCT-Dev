@@ -1,0 +1,21 @@
+[Unit]
+Description=Tomography AI Multi Model Server (Dual-GPU Hardened)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jihyo-yue
+Group=jihyo-yue
+WorkingDirectory=/home/jihyo-yue/Documents/AI/model-server
+Environment="CUDA_DEVICE_ORDER=PCI_BUS_ID"
+Environment="TF_CPP_MIN_LOG_LEVEL=2"
+Environment="PATH=/home/jihyo-yue/anaconda3/envs/tf-5070ti/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/home/jihyo-yue/anaconda3/envs/tf-5070ti/bin/python /home/jihyo-yue/Documents/AI/model-server/server-model.py
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

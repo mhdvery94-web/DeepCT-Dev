@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -6,6 +8,8 @@ import '../../models/model_status_message.dart';
 import '../../models/pagination.dart';
 import '../../services/admin_model_service.dart';
 import '../../services/api_client.dart';
+import '../../services/locale_provider.dart';
+import '../../services/reverb_client.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_dialog.dart';
 import '../../widgets/model_upload_dialog.dart';
@@ -27,45 +31,159 @@ class ModelManagementScreen extends StatefulWidget {
 
 class _ModelManagementScreenState extends State<ModelManagementScreen> {
   final AdminModelService _service = AdminModelService();
+  final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounce;
 
   List<ModelInfo> _models = [];
   Pagination _pagination = const Pagination.empty();
 
   bool _isLoading = true;
+  bool _syncing = false;
   String? _error;
   int _page = 1;
   String? _statusFilter;
+  int _tabIndex = 0; // 0 = Registry, 1 = Upload (.h5/.keras)
 
-  /// IDs currently running a health check, so we can show a per-card spinner.
   final Set<int> _checking = {};
+  VoidCallback? _unsubModels;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _unsubModels = ReverbClient.instance.subscribe(
+      'private-models',
+      'model.status.changed',
+      (_) {
+        if (mounted && _tabIndex == 0) _load(silent: true);
+      },
+    );
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
+  @override
+  void dispose() {
+    _unsubModels?.call();
+    _searchDebounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
 
     try {
-      final result = await _service.list(page: _page, status: _statusFilter);
+      final result = await _service.list(
+        page: _page,
+        status: _statusFilter,
+        search: _searchController.text.trim(),
+      );
       if (!mounted) return;
       setState(() {
         _models = result.items;
         _pagination = result.pagination;
         _isLoading = false;
+        _error = null;
       });
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.message;
+        if (!silent) _error = e.message;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (!silent) {
+          _error = LocaleProvider.tr(
+            context,
+            id: 'Gagal memuat model: $e',
+            en: 'Failed to load models: $e',
+            listen: false,
+          );
+        }
         _isLoading = false;
       });
     }
+  }
+
+  Future<void> _syncGpuCatalog() async {
+    setState(() => _syncing = true);
+    try {
+      final msg = await _service.syncCatalog();
+      _showMessage(msg);
+      await _load();
+    } on ApiException catch (e) {
+      _showMessage(e.message, isError: true);
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
+  }
+
+  Future<void> _showDetails(ModelInfo model) async {
+    String t(String k) => LocaleProvider.of(context, k, listen: false);
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
+    final fmt = DateFormat('dd MMM yyyy HH:mm');
+    await showAppAlertDialog<void>(
+      context: context,
+      title: model.name,
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _ModelDetailLine(
+              t('col.status'),
+              '${model.status.toUpperCase()} · ${model.isActive ? t('common.active') : t('common.inactive')}',
+            ),
+            _ModelDetailLine(t('col.version'), model.version),
+            _ModelDetailLine(
+              t('col.endpoint'),
+              model.endpointUrl ?? model.baseUrl ?? '—',
+            ),
+            if (model.modelFile != null)
+              _ModelDetailLine(tr('Berkas', 'File'), model.modelFile!),
+            if (model.slug != null) _ModelDetailLine('Slug', model.slug!),
+            _ModelDetailLine(
+              tr('Verifikasi TLS', 'Verify TLS'),
+              model.verifyTls ? tr('Ya', 'Yes') : tr('Tidak', 'No'),
+            ),
+            _ModelDetailLine(
+              tr('Worker Aktif', 'Worker Active'),
+              model.workerActive ? tr('Ya', 'Yes') : tr('Tidak', 'No'),
+            ),
+            _ModelDetailLine(
+              tr('Prediksi', 'Predictions'),
+              '${model.totalPredictions} (${model.currentJobsCount} ${tr('berjalan', 'running')})',
+            ),
+            _ModelDetailLine(
+              tr('Cek Terakhir', 'Last Check'),
+              model.lastHealthCheck != null
+                  ? fmt.format(model.lastHealthCheck!.toLocal())
+                  : '—',
+            ),
+            if (model.deployedAt != null)
+              _ModelDetailLine(
+                tr('Diterapkan', 'Deployed'),
+                fmt.format(model.deployedAt!.toLocal()),
+              ),
+            if (model.description != null && model.description!.isNotEmpty)
+              _ModelDetailLine(t('col.summary'), model.description!),
+          ],
+        ),
+      ),
+      actions: [
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(t('common.close')),
+        ),
+      ],
+    );
   }
 
   /// Failures here are silent on purpose: this is a secondary panel, and a
@@ -107,7 +225,8 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
 
       final rt = result.responseTimeMs;
       _showMessage(
-        'Health check: ${result.status.toUpperCase()}'
+        '${LocaleProvider.tr(context, id: 'Cek status', en: 'Health check', listen: false)}: '
+        '${result.status.toUpperCase()}'
         '${rt != null ? ' (${rt.toStringAsFixed(0)} ms)' : ''}'
         '${result.error != null ? ' - ${result.error}' : ''}',
         isError: result.status != 'online',
@@ -130,11 +249,24 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
 
       if (result.success) {
         _showMessage(
-          'Test prediction succeeded'
-          '${result.responseTimeMs != null ? ' in ${result.responseTimeMs!.toStringAsFixed(0)} ms' : ''}',
+          LocaleProvider.tr(
+            context,
+            id: 'Uji prediksi berhasil${result.responseTimeMs != null ? ' dalam ${result.responseTimeMs!.toStringAsFixed(0)} ms' : ''}',
+            en: 'Test prediction succeeded${result.responseTimeMs != null ? ' in ${result.responseTimeMs!.toStringAsFixed(0)} ms' : ''}',
+            listen: false,
+          ),
         );
       } else {
-        _showMessage(result.error ?? 'Test prediction failed', isError: true);
+        _showMessage(
+          result.error ??
+              LocaleProvider.tr(
+                context,
+                id: 'Uji prediksi gagal',
+                en: 'Test prediction failed',
+                listen: false,
+              ),
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _checking.remove(model.id));
@@ -144,10 +276,21 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
   Future<void> _toggle(ModelInfo model) async {
     try {
       final isActive = await _service.toggleStatus(model.id);
+      if (!mounted) return;
       _showMessage(
         isActive
-            ? '${model.name} is now active'
-            : '${model.name} is now inactive',
+            ? LocaleProvider.tr(
+                context,
+                id: '${model.name} sekarang aktif',
+                en: '${model.name} is now active',
+                listen: false,
+              )
+            : LocaleProvider.tr(
+                context,
+                id: '${model.name} sekarang nonaktif',
+                en: '${model.name} is now inactive',
+                listen: false,
+              ),
       );
       _load();
     } on ApiException catch (e) {
@@ -156,22 +299,26 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
   }
 
   Future<void> _delete(ModelInfo model) async {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
     final confirmed = await showAppAlertDialog<bool>(
       context: context,
-      title: 'Delete model',
+      title: tr('Hapus model', 'Delete model'),
       content: Text(
-        'Permanently delete "${model.displayName}"? '
-        'This does not affect the remote deployment.',
+        tr(
+          'Hapus permanen "${model.displayName}"? Ini tidak menghapus berkas di server model.',
+          'Permanently delete "${model.displayName}"? This does not affect the remote deployment.',
+        ),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('CANCEL'),
+          child: Text(tr('BATAL', 'CANCEL')),
         ),
         ElevatedButton(
           style: ElevatedButton.styleFrom(backgroundColor: AppTheme.error),
           onPressed: () => Navigator.pop(context, true),
-          child: const Text('DELETE'),
+          child: Text(tr('HAPUS', 'DELETE')),
         ),
       ],
     );
@@ -179,7 +326,8 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
 
     try {
       await _service.delete(model.id);
-      _showMessage('${model.name} deleted');
+      if (!mounted) return;
+      _showMessage(tr('${model.name} dihapus', '${model.name} deleted'));
       if (_models.length == 1 && _page > 1) _page--;
       _load();
     } on ApiException catch (e) {
@@ -191,135 +339,383 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
 
   @override
   Widget build(BuildContext context) {
+    String t(String k) => LocaleProvider.of(context, k);
+    final isNarrow = MediaQuery.of(context).size.width < 640;
+
     return Padding(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.fromLTRB(
+        isNarrow ? 14 : 24,
+        isNarrow ? 12 : 24,
+        isNarrow ? 14 : 24,
+        isNarrow ? 16 : 24,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildToolbar(),
-          const SizedBox(height: 16),
-          // Polled every ten seconds, matching the server's health-check
-          // schedule. The card list below it refreshes only when the poll
-          // sees a status actually change, so filters and scroll position
-          // survive an admin sitting on this screen.
-          ModelStatusStrip(onChanged: (_) => _load()),
-          const SizedBox(height: 16),
-          Expanded(child: _buildContent()),
-          PaginationBar(
-            pagination: _pagination,
-            onPageChanged: (p) {
-              _page = p;
-              _load();
-            },
+          Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: AppColors.navySoft,
+              borderRadius: AppRadius.buttonBorder,
+              border: Border.all(color: AppColors.borderSubtle),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _ModelTabButton(
+                    label: t('models.tabList'),
+                    selected: _tabIndex == 0,
+                    onTap: () => setState(() => _tabIndex = 0),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: _ModelTabButton(
+                    label: t('models.tabUpload'),
+                    selected: _tabIndex == 1,
+                    onTap: () => setState(() => _tabIndex = 1),
+                  ),
+                ),
+              ],
+            ),
           ),
+          const SizedBox(height: 12),
+          if (_tabIndex == 1)
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 128),
+                child: Card(
+                  margin: EdgeInsets.zero,
+                  child: ModelUploadDialog(
+                    embedded: true,
+                    onChanged: _load,
+                  ),
+                ),
+              ),
+            )
+          else ...[
+            _buildToolbar(isNarrow: isNarrow),
+            const SizedBox(height: 10),
+            ModelStatusStrip(onChanged: (_) => _load()),
+            const SizedBox(height: 10),
+            Expanded(child: _buildContent()),
+            PaginationBar(
+              pagination: _pagination,
+              onPageChanged: (p) {
+                _page = p;
+                _load();
+              },
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _buildToolbar() {
+  Widget _buildToolbar({required bool isNarrow}) {
+    String t(String k) => LocaleProvider.of(context, k);
+    final searchField = TextField(
+      controller: _searchController,
+      onChanged: (_) {
+        _searchDebounce?.cancel();
+        _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+          _page = 1;
+          _load();
+        });
+      },
+      decoration: InputDecoration(
+        hintText: t('common.searchPlaceholder'),
+        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 11,
+        ),
+      ),
+    );
+
+    final statusDropdown = Container(
+      height: 40,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: AppRadius.inputBorder,
+        border: Border.all(color: AppColors.borderStrong),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String?>(
+          value: _statusFilter,
+          isExpanded: isNarrow,
+          items: [
+            DropdownMenuItem(value: null, child: Text(t('common.all'))),
+            const DropdownMenuItem(value: 'online', child: Text('Online')),
+            DropdownMenuItem(
+              value: 'trouble',
+              child: Text(
+                LocaleProvider.tr(context, id: 'Lambat', en: 'Trouble'),
+              ),
+            ),
+            const DropdownMenuItem(value: 'offline', child: Text('Offline')),
+          ],
+          onChanged: (v) {
+            setState(() {
+              _statusFilter = v;
+              _page = 1;
+            });
+            _load();
+          },
+        ),
+      ),
+    );
+
+    final refreshBtn = OutlinedButton.icon(
+      onPressed: _isLoading ? null : _load,
+      style: OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        minimumSize: const Size(0, 40),
+      ),
+      icon: const Icon(Icons.refresh, size: 16),
+      label: Text(
+        t('common.refresh'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+
+    final syncBtn = ElevatedButton.icon(
+      onPressed: _syncing ? null : _syncGpuCatalog,
+      style: ElevatedButton.styleFrom(
+        backgroundColor: AppColors.tealAccent,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        minimumSize: const Size(0, 40),
+      ),
+      icon: const Icon(Icons.sync_rounded, size: 16),
+      label: Text(
+        t('models.syncGpu'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+
+    final createBtn = ElevatedButton.icon(
+      onPressed: () => _openModelDialog(),
+      style: ElevatedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        minimumSize: const Size(0, 40),
+      ),
+      icon: const Icon(Icons.add, size: 16),
+      label: Text(
+        t('common.create'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+
+    if (isNarrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          searchField,
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: statusDropdown),
+              const SizedBox(width: 8),
+              refreshBtn,
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: syncBtn),
+              const SizedBox(width: 8),
+              Expanded(child: createBtn),
+            ],
+          ),
+        ],
+      );
+    }
+
     return Wrap(
-      spacing: 12,
-      runSpacing: 12,
+      spacing: 8,
+      runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Container(
-          height: 48,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: AppTheme.surface,
-            border: Border.all(color: AppTheme.textMuted),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String?>(
-              value: _statusFilter,
-              hint: const Text('All statuses', style: TextStyle(fontSize: 14)),
-              borderRadius: BorderRadius.zero,
-              items: const [
-                DropdownMenuItem(value: null, child: Text('All statuses')),
-                DropdownMenuItem(value: 'online', child: Text('Online')),
-                DropdownMenuItem(value: 'trouble', child: Text('Trouble')),
-                DropdownMenuItem(value: 'offline', child: Text('Offline')),
-              ],
-              onChanged: (v) {
-                setState(() {
-                  _statusFilter = v;
-                  _page = 1;
-                });
-                _load();
-              },
-            ),
-          ),
-        ),
-        OutlinedButton.icon(
-          onPressed: _isLoading ? null : _load,
-          icon: const Icon(Icons.refresh, size: 16),
-          label: const Text('REFRESH'),
-        ),
-        ElevatedButton.icon(
-          onPressed: () async {
-            await showAppDialog<void>(
-              context: context,
-              barrierDismissible: false,
-              maxWidth: 640,
-              builder: (_) => const ModelUploadDialog(),
-            );
-            if (mounted) _load();
-          },
-          icon: const Icon(Icons.upload_file, size: 16),
-          label: const Text('UPLOAD MODEL TUF'),
-        ),
-        ElevatedButton.icon(
-          onPressed: () => _openModelDialog(),
-          icon: const Icon(Icons.add, size: 16),
-          label: const Text('ADD LEGACY ENDPOINT'),
-        ),
+        SizedBox(width: 220, child: searchField),
+        statusDropdown,
+        refreshBtn,
+        syncBtn,
+        createBtn,
       ],
     );
   }
 
   Widget _buildContent() {
-    if (_isLoading) return const LoadingView(message: 'Loading models...');
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+    if (_isLoading) {
+      return LoadingView(
+        message: tr('Memuat daftar model…', 'Loading models...'),
+      );
+    }
     if (_error != null) return ErrorView(message: _error!, onRetry: _load);
     if (_models.isEmpty) {
-      return const EmptyView(
-        message: 'No models registered yet. Add your deployment endpoint.',
+      return EmptyView(
+        message: tr(
+          'Belum ada model terdaftar. Tambahkan endpoint atau unggah bobot.',
+          'No models registered yet. Add your deployment endpoint.',
+        ),
         icon: Icons.memory_outlined,
       );
     }
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Responsive card grid: 1 column on narrow screens, up to 3 on wide.
+        // Use natural-height ListView on phones so cards never overflow under
+        // accessibility font scaling; multi-column grid on tablets/desktop.
         final columns = constraints.maxWidth > 1250
             ? 3
             : constraints.maxWidth > 780
             ? 2
             : 1;
 
-        return GridView.builder(
-          padding: EdgeInsets.zero,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            crossAxisSpacing: 16,
-            mainAxisSpacing: 16,
-            mainAxisExtent: 380,
+        if (columns == 1) {
+          return RefreshIndicator(
+            onRefresh: () => _load(silent: true),
+            child: ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.only(bottom: 84),
+              itemCount: _models.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 14),
+              itemBuilder: (context, index) {
+                final model = _models[index];
+                return _ModelCard(
+                  model: model,
+                  isBusy: _checking.contains(model.id),
+                  expandBody: false,
+                  onDetails: () => _showDetails(model),
+                  onHealthCheck: () => _healthCheck(model),
+                  onTestPrediction: () => _testPrediction(model),
+                  onToggle: () => _toggle(model),
+                  onEdit: () => _openModelDialog(existing: model),
+                  onDelete: () => _delete(model),
+                );
+              },
+            ),
+          );
+        }
+
+        return RefreshIndicator(
+          onRefresh: () => _load(silent: true),
+          child: GridView.builder(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.only(bottom: 24),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              crossAxisSpacing: 16,
+              mainAxisSpacing: 16,
+              mainAxisExtent: 430,
+            ),
+            itemCount: _models.length,
+            itemBuilder: (context, index) {
+              final model = _models[index];
+              return _ModelCard(
+                model: model,
+                isBusy: _checking.contains(model.id),
+                expandBody: true,
+                onDetails: () => _showDetails(model),
+                onHealthCheck: () => _healthCheck(model),
+                onTestPrediction: () => _testPrediction(model),
+                onToggle: () => _toggle(model),
+                onEdit: () => _openModelDialog(existing: model),
+                onDelete: () => _delete(model),
+              );
+            },
           ),
-          itemCount: _models.length,
-          itemBuilder: (context, index) {
-            final model = _models[index];
-            return _ModelCard(
-              model: model,
-              isBusy: _checking.contains(model.id),
-              onHealthCheck: () => _healthCheck(model),
-              onTestPrediction: () => _testPrediction(model),
-              onToggle: () => _toggle(model),
-              onEdit: () => _openModelDialog(existing: model),
-              onDelete: () => _delete(model),
-            );
-          },
         );
       },
+    );
+  }
+}
+
+class _ModelTabButton extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ModelTabButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(9),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        height: 38,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.navyPrimary : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+            color: selected ? Colors.white : AppColors.navyPrimary,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModelActionBtn extends StatelessWidget {
+  final String tooltip;
+  final IconData icon;
+  final double iconSize;
+  final Color? color;
+  final VoidCallback? onPressed;
+
+  const _ModelActionBtn({
+    required this.tooltip,
+    required this.icon,
+    this.iconSize = 18,
+    this.color,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 36,
+      height: 34,
+      decoration: BoxDecoration(
+        color: AppColors.canvasLight,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: AppColors.borderSubtle),
+      ),
+      child: IconButton(
+        tooltip: tooltip,
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints.tightFor(width: 36, height: 34),
+        icon: Icon(
+          icon,
+          size: iconSize,
+          color: onPressed == null
+              ? AppColors.borderStrong
+              : (color ?? AppColors.navyPrimary),
+        ),
+        onPressed: onPressed,
+      ),
     );
   }
 }
@@ -327,6 +723,8 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
 class _ModelCard extends StatelessWidget {
   final ModelInfo model;
   final bool isBusy;
+  final bool expandBody;
+  final VoidCallback onDetails;
   final VoidCallback onHealthCheck;
   final VoidCallback onTestPrediction;
   final VoidCallback onToggle;
@@ -336,6 +734,8 @@ class _ModelCard extends StatelessWidget {
   const _ModelCard({
     required this.model,
     required this.isBusy,
+    this.expandBody = true,
+    required this.onDetails,
     required this.onHealthCheck,
     required this.onTestPrediction,
     required this.onToggle,
@@ -375,7 +775,7 @@ class _ModelCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Version ${model.version}',
+                        '${LocaleProvider.of(context, 'col.version')} ${model.version}',
                         style: Theme.of(context).textTheme.labelSmall,
                       ),
                     ],
@@ -387,8 +787,8 @@ class _ModelCard extends StatelessWidget {
           ),
 
           // Body
-          Expanded(
-            child: Padding(
+          (() {
+            final body = Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -405,20 +805,43 @@ class _ModelCard extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  _kv(context, 'Endpoint', model.endpointUrl ?? 'Not set'),
-                  if (model.modelFile != null)
-                    _kv(context, 'Model file', model.modelFile!),
-                  if (model.slug != null) _kv(context, 'Slug', model.slug!),
-                  // Was "2 / 5". That read as a fraction of a limit, and the
-                  // limit is gone — it never enforced anything.
-                  _kv(context, 'Jobs running', '${model.currentJobsCount}'),
-                  _kv(context, 'Predictions', '${model.totalPredictions}'),
                   _kv(
                     context,
-                    'Last check',
+                    LocaleProvider.of(context, 'col.endpoint'),
+                    model.endpointUrl ??
+                        LocaleProvider.tr(
+                          context,
+                          id: 'Belum diatur',
+                          en: 'Not set',
+                        ),
+                  ),
+                  if (model.modelFile != null)
+                    _kv(
+                      context,
+                      LocaleProvider.tr(
+                        context,
+                        id: 'Berkas model',
+                        en: 'Model file',
+                      ),
+                      model.modelFile!,
+                    ),
+                  if (model.slug != null) _kv(context, 'Slug', model.slug!),
+                  _kv(
+                    context,
+                    LocaleProvider.tr(context, id: 'Berjalan', en: 'Jobs running'),
+                    '${model.currentJobsCount}',
+                  ),
+                  _kv(
+                    context,
+                    LocaleProvider.tr(context, id: 'Prediksi', en: 'Predictions'),
+                    '${model.totalPredictions}',
+                  ),
+                  _kv(
+                    context,
+                    LocaleProvider.tr(context, id: 'Cek terakhir', en: 'Last check'),
                     model.lastHealthCheck != null
                         ? dateFormat.format(model.lastHealthCheck!.toLocal())
-                        : 'Never',
+                        : LocaleProvider.tr(context, id: 'Belum pernah', en: 'Never'),
                   ),
                   if (model.healthCheckError != null &&
                       model.healthCheckError!.isNotEmpty) ...[
@@ -442,10 +865,6 @@ class _ModelCard extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(height: 2),
-                          // The checker's own words, kept only here. The
-                          // administrator is the one who restarts the worker
-                          // session, and ERR_NGROK_3200 is the only thing
-                          // that says which failure this is.
                           Text(
                             model.healthCheckError!,
                             style: const TextStyle(
@@ -461,20 +880,22 @@ class _ModelCard extends StatelessWidget {
                   ],
                 ],
               ),
-            ),
-          ),
+            );
+            return expandBody ? Expanded(child: SingleChildScrollView(child: body)) : body;
+          })(),
 
           // Actions
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: const BoxDecoration(
               border: Border(top: BorderSide(color: AppTheme.border)),
             ),
             child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 if (isBusy)
                   const Padding(
-                    padding: EdgeInsets.all(12),
+                    padding: EdgeInsets.all(8),
                     child: SizedBox(
                       width: 16,
                       height: 16,
@@ -482,49 +903,56 @@ class _ModelCard extends StatelessWidget {
                     ),
                   )
                 else ...[
-                  IconButton(
-                    tooltip: 'Health check',
-                    icon: const Icon(Icons.monitor_heart_outlined, size: 18),
+                  _ModelActionBtn(
+                    tooltip: LocaleProvider.of(context, 'common.details'),
+                    icon: Icons.info_outline_rounded,
+                    onPressed: onDetails,
+                  ),
+                  _ModelActionBtn(
+                    tooltip: LocaleProvider.of(context, 'common.health'),
+                    icon: Icons.monitor_heart_outlined,
                     onPressed: onHealthCheck,
                   ),
-                  IconButton(
-                    tooltip: model.isOnline
-                        ? 'Run test prediction'
-                        : 'Model must be online to test',
-                    icon: const Icon(Icons.science_outlined, size: 18),
-                    onPressed: model.isOnline && model.isActive
+                  _ModelActionBtn(
+                    tooltip: (model.isOnline || model.isTrouble)
+                        ? LocaleProvider.tr(
+                            context,
+                            id: 'Jalankan uji prediksi',
+                            en: 'Run test prediction',
+                          )
+                        : LocaleProvider.tr(
+                            context,
+                            id: 'Model harus online untuk diuji',
+                            en: 'Model must be online to test',
+                          ),
+                    icon: Icons.science_outlined,
+                    onPressed: (model.isOnline || model.isTrouble) && model.isActive
                         ? (model.managedModelId == null
                               ? onTestPrediction
                               : null)
                         : null,
                   ),
                 ],
-                const Spacer(),
-                IconButton(
-                  tooltip: model.isActive ? 'Deactivate' : 'Activate',
-                  icon: Icon(
-                    model.isActive
-                        ? Icons.toggle_on
-                        : Icons.toggle_off_outlined,
-                    size: 22,
-                    color: model.isActive
-                        ? AppTheme.success
-                        : AppTheme.textMuted,
-                  ),
+                _ModelActionBtn(
+                  tooltip: model.isActive
+                      ? LocaleProvider.of(context, 'common.disable')
+                      : LocaleProvider.of(context, 'common.enable'),
+                  icon: model.isActive
+                      ? Icons.toggle_on
+                      : Icons.toggle_off_outlined,
+                  iconSize: 22,
+                  color: model.isActive ? AppTheme.success : AppTheme.textMuted,
                   onPressed: model.managedModelId == null ? onToggle : null,
                 ),
-                IconButton(
-                  tooltip: 'Edit',
-                  icon: const Icon(Icons.edit_outlined, size: 18),
+                _ModelActionBtn(
+                  tooltip: LocaleProvider.of(context, 'common.edit'),
+                  icon: Icons.edit_outlined,
                   onPressed: onEdit,
                 ),
-                IconButton(
-                  tooltip: 'Delete',
-                  icon: const Icon(
-                    Icons.delete_outline,
-                    size: 18,
-                    color: AppTheme.error,
-                  ),
+                _ModelActionBtn(
+                  tooltip: LocaleProvider.of(context, 'common.delete'),
+                  icon: Icons.delete_outline,
+                  color: AppTheme.error,
                   onPressed: model.managedModelId == null ? onDelete : null,
                 ),
               ],
@@ -676,8 +1104,10 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
 
   @override
   Widget build(BuildContext context) {
-    // showAppDialog already clamps width and scrolls; this only supplies the
-    // title / form / actions AlertDialog used to lay out.
+    String t(String k) => LocaleProvider.of(context, k);
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
       child: Column(
@@ -685,7 +1115,9 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            _isEdit ? 'Edit model' : 'Add model',
+            _isEdit
+                ? tr('Ubah model', 'Edit model')
+                : tr('Tambah model', 'Add model'),
             style: Theme.of(context).textTheme.headlineSmall,
           ),
           const SizedBox(height: 16),
@@ -714,36 +1146,63 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
                 ],
                 TextFormField(
                   controller: _name,
-                  decoration: const InputDecoration(labelText: 'MODEL NAME'),
+                  decoration: InputDecoration(
+                    labelText: t('col.name').toUpperCase(),
+                  ),
                   validator: (v) => (v == null || v.trim().isEmpty)
-                      ? 'Model name is required'
+                      ? LocaleProvider.tr(
+                          context,
+                          id: 'Nama model wajib diisi',
+                          en: 'Model name is required',
+                          listen: false,
+                        )
                       : null,
                 ),
                 const SizedBox(height: 16),
                 if (widget.existing?.managedModelId == null) ...[
                   TextFormField(
                     controller: _version,
-                    decoration: const InputDecoration(
-                      labelText: 'VERSION',
-                      hintText: 'e.g. v3.0',
+                    decoration: InputDecoration(
+                      labelText: t('col.version').toUpperCase(),
+                      hintText: tr('mis. v3.0', 'e.g. v3.0'),
                     ),
                     validator: (v) => (v == null || v.trim().isEmpty)
-                        ? 'Version is required'
+                        ? LocaleProvider.tr(
+                            context,
+                            id: 'Versi wajib diisi',
+                            en: 'Version is required',
+                            listen: false,
+                          )
                         : null,
                   ),
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: _endpoint,
-                    decoration: const InputDecoration(
-                      labelText: 'ENDPOINT URL',
-                      helperText: 'Inference URL, e.g. .../predict',
+                    decoration: InputDecoration(
+                      labelText: tr('URL ENDPOINT', 'ENDPOINT URL'),
+                      helperText: tr(
+                        'URL inferensi, mis. .../predict',
+                        'Inference URL, e.g. .../predict',
+                      ),
                     ),
                     validator: (v) {
                       final value = v?.trim() ?? '';
-                      if (value.isEmpty) return 'Endpoint URL is required';
+                      if (value.isEmpty) {
+                        return LocaleProvider.tr(
+                          context,
+                          id: 'URL endpoint wajib diisi',
+                          en: 'Endpoint URL is required',
+                          listen: false,
+                        );
+                      }
                       final uri = Uri.tryParse(value);
                       if (uri == null || !uri.hasScheme || !uri.hasAuthority) {
-                        return 'Enter a full URL including https://';
+                        return LocaleProvider.tr(
+                          context,
+                          id: 'Masukkan URL lengkap termasuk http:// atau https://',
+                          en: 'Enter a full URL including https://',
+                          listen: false,
+                        );
                       }
                       return null;
                     },
@@ -754,13 +1213,23 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
                     obscureText: true,
                     decoration: InputDecoration(
                       labelText: _isEdit && widget.existing!.hasAuthToken
-                          ? 'SHARED SECRET (LEAVE BLANK TO KEEP)'
-                          : 'SHARED SECRET (OPTIONAL)',
+                          ? tr(
+                              'TOKEN RAHASIA (KOSONGKAN UNTUK TETAP)',
+                              'SHARED SECRET (LEAVE BLANK TO KEEP)',
+                            )
+                          : tr(
+                              'TOKEN RAHASIA (OPSIONAL)',
+                              'SHARED SECRET (OPTIONAL)',
+                            ),
                       helperText: _isEdit && widget.existing!.hasAuthToken
-                          ? 'A secret is set. Type a new one to replace it.'
-                          : 'Sent to the worker as Authorization: Bearer. '
-                                'Required once the worker is on a network other '
-                                'people can reach.',
+                          ? tr(
+                              'Token sudah diatur. Isi baru untuk mengganti.',
+                              'A secret is set. Type a new one to replace it.',
+                            )
+                          : tr(
+                              'Dikirim ke worker sebagai Authorization: Bearer.',
+                              'Sent to the worker as Authorization: Bearer.',
+                            ),
                       helperMaxLines: 3,
                     ),
                   ),
@@ -779,8 +1248,11 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
                         ),
                         child: Text(
                           _clearAuthToken
-                              ? 'SECRET WILL BE REMOVED ON SAVE — UNDO'
-                              : 'REMOVE SECRET',
+                              ? tr(
+                                  'TOKEN AKAN DIHAPUS SAAT SIMPAN — BATALKAN',
+                                  'SECRET WILL BE REMOVED ON SAVE — UNDO',
+                                )
+                              : tr('HAPUS TOKEN', 'REMOVE SECRET'),
                         ),
                       ),
                     ),
@@ -792,13 +1264,14 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
                     onChanged: (v) => setState(() => _verifyTls = v ?? false),
                     contentPadding: EdgeInsets.zero,
                     controlAffinity: ListTileControlAffinity.leading,
-                    title: const Text('Verify TLS certificate'),
-                    // Checked by default when creating, so a new endpoint gets
-                    // the secure answer; a tunnel or a self-signed certificate
-                    // on the LAN is the case for turning it off, and that should
-                    // be a decision somebody makes on purpose.
+                    title: Text(
+                      tr('Verifikasi sertifikat TLS', 'Verify TLS certificate'),
+                    ),
                     subtitle: Text(
-                      'Turn off only for a tunnel or a self-signed certificate.',
+                      tr(
+                        'Matikan hanya untuk tunnel atau sertifikat self-signed di LAN.',
+                        'Turn off only for a tunnel or a self-signed certificate.',
+                      ),
                       style: Theme.of(context).textTheme.labelSmall,
                     ),
                   ),
@@ -808,8 +1281,11 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
                 TextFormField(
                   controller: _description,
                   maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'DESCRIPTION (OPTIONAL)',
+                  decoration: InputDecoration(
+                    labelText: tr(
+                      'DESKRIPSI (OPSIONAL)',
+                      'DESCRIPTION (OPTIONAL)',
+                    ),
                   ),
                 ),
               ],
@@ -823,7 +1299,7 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
                 onPressed: _isSaving
                     ? null
                     : () => Navigator.pop(context, false),
-                child: const Text('CANCEL'),
+                child: Text(t('common.cancel').toUpperCase()),
               ),
               const SizedBox(width: 8),
               ElevatedButton(
@@ -837,9 +1313,44 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
                           color: Colors.white,
                         ),
                       )
-                    : Text(_isEdit ? 'SAVE' : 'CREATE'),
+                    : Text(
+                        (_isEdit ? t('common.save') : t('common.create'))
+                            .toUpperCase(),
+                      ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModelDetailLine extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _ModelDetailLine(this.label, this.value);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 108,
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value.trim().isEmpty ? '—' : value,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
           ),
         ],
       ),

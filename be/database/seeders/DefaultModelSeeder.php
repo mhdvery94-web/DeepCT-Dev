@@ -29,7 +29,7 @@ class DefaultModelSeeder extends Seeder
             [
                 'name' => $name,
                 'version' => 'v3.0',
-                'endpoint_url' => 'https://reaffirm-bullwhip-subzero.ngrok-free.dev/predict',
+                'endpoint_url' => rtrim((string) env('AI_MODEL_SERVER_BASE_URL', 'http://100.85.210.125:8000'), '/') . '/predict/ginet-tcd-revisi',
                 'file_path' => 'models/generator(Salinan 3 Ginet TC-D_Revisi).h5',
                 'status' => 'offline',
                 'is_active' => true,

@@ -190,7 +190,7 @@ void main() {
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
         expect(find.text('Upload bobot model ke TUF'), findsOneWidget);
-        expect(find.text('Sinkronisasi katalog TUF'), findsOneWidget);
+        expect(find.text('Sinkronisasi GPU'), findsOneWidget);
         tester
             .widget<DropdownButtonFormField<int>>(
               find.byType(DropdownButtonFormField<int>),
@@ -199,7 +199,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Aktifkan versi'), findsOneWidget);
         expect(find.text('Publikasikan nonaktif'), findsNothing);
-        expect(find.textContaining('bukan validasi ilmiah'), findsOneWidget);
         await tester.ensureVisible(find.text('Aktifkan versi'));
         await tester.tap(find.text('Aktifkan versi'));
         await tester.pumpAndSettle();

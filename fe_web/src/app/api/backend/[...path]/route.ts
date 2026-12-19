@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { NextResponse, type NextRequest } from "next/server";
-import { apiUrl } from "@/lib/api";
+import { apiUrl, publicApiBaseUrl } from "@/lib/api";
 import { AUTH_COOKIE_NAME } from "@/lib/auth-constants";
 import { buildPredictionDownload } from "@/lib/prediction-download";
 import { hasTrustedOrigin } from "@/lib/request-security";
@@ -9,11 +9,14 @@ const METHODS_WITHOUT_BODY = new Set(["GET", "HEAD"]);
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const REQUEST_HEADERS = [
   "accept",
+  "content-length",
   "content-type",
   "range",
   "if-none-match",
   "if-modified-since",
   "content-range",
+  "x-forwarded-for",
+  "x-real-ip",
 ];
 const RESPONSE_HEADERS = [
   "accept-ranges",
@@ -51,6 +54,10 @@ async function handler(
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
+  const forwardedFor = request.headers.get("x-forwarded-for") || request.headers.get("x-real-ip");
+  if (forwardedFor && !headers.has("x-forwarded-for")) {
+    headers.set("x-forwarded-for", forwardedFor);
+  }
 
   const token = (await cookies()).get(AUTH_COOKIE_NAME)?.value;
   if (token) headers.set("authorization", `Bearer ${token}`);
@@ -60,6 +67,7 @@ async function handler(
     headers,
     cache: "no-store",
     redirect: "manual",
+    signal: request.signal,
   };
 
   if (!METHODS_WITHOUT_BODY.has(request.method)) {
@@ -77,7 +85,7 @@ async function handler(
       const linkResponse = await fetch(apiUrl(linkPath), { headers, cache: "no-store" });
       const payload = await linkResponse.json();
       if (!linkResponse.ok) return NextResponse.json(payload, { status: linkResponse.status });
-      const download = buildPredictionDownload(apiUrl("/"), payload?.data?.path, predictionDownload[1], predictionDownload[2]);
+      const download = buildPredictionDownload(publicApiBaseUrl(request), payload?.data?.path, predictionDownload[1], predictionDownload[2]);
       if (request.nextUrl.searchParams.get("prepare") === "1") {
         return NextResponse.json({ success: true, data: download }, { headers: { "cache-control": "no-store" } });
       }

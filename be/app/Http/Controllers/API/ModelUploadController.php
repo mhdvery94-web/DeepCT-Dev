@@ -7,10 +7,13 @@ use App\Models\Model;
 use App\Models\ModelUpload;
 use App\Services\ModelUploads;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 
 class ModelUploadController extends Controller
 {
+    private const SHOW_CACHE_TTL_SECONDS = 3;
+
     public function __construct(private readonly ModelUploads $uploads) {}
 
     public function index(Request $request)
@@ -26,7 +29,7 @@ class ModelUploadController extends Controller
         }
         $page = $query->latest('id')->paginate(50);
 
-        return response()->json(['data' => $page->items(), 'pagination' => [
+        return response()->json(['success' => true, 'data' => $page->items(), 'pagination' => [
             'current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total(), 'per_page' => 50,
         ]]);
     }
@@ -41,7 +44,7 @@ class ModelUploadController extends Controller
             'version' => ['required', 'string', 'max:40', 'regex:/^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/D'],
             'name' => 'required|string|max:160', 'description' => 'nullable|string|max:4000', 'framework' => 'required|in:tensorflow',
             'adapter' => 'required|in:ginet-tcd-v1', 'weight_file' => 'required|in:model.h5,model.keras',
-            'sha256' => ['required', 'regex:/^[0-9a-f]{64}$/D'], 'size_bytes' => 'required|integer|min:1|max:10737418240',
+            'sha256' => ['required', 'regex:/^[0-9a-f]{64}$/D'], 'size_bytes' => 'required|integer|min:1',
             'input' => 'required|array:width,height,dtype,time_scalar', 'input.width' => 'required|integer|in:1024',
             'input.height' => 'required|integer|in:1024', 'input.dtype' => 'required|in:uint16', 'input.time_scalar' => 'required|numeric|in:0.5',
         ]);
@@ -51,12 +54,21 @@ class ModelUploadController extends Controller
         $upload = $this->uploads->creationIntent($request->user(), $key, $manifest);
         $data = $this->uploads->completeCreation($upload);
 
-        return response()->json(['data' => $this->uploads->present($upload, $data)], 201);
+        return response()->json(['success' => true, 'data' => $this->uploads->present($upload, $data)], 201);
     }
 
     public function show(Request $request, int $id)
     {
         $upload = $this->owned($request, $id);
+        $cacheKey = "model_upload:show:{$upload->id}";
+
+        if (!$request->boolean('force')) {
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached)) {
+                return response()->json(['success' => true, 'data' => $cached]);
+            }
+        }
+
         $data = $upload->tuf_id
             ? $this->uploads->request('GET', '/management/uploads/'.$upload->tuf_id)
             : $this->uploads->completeCreation($upload);
@@ -69,19 +81,26 @@ class ModelUploadController extends Controller
             }
         }
 
-        return response()->json(['data' => $safe]);
+        $ttl = in_array($safe['state'] ?? '', ['active', 'failed', 'cancelled', 'expired'], true)
+            ? 30
+            : self::SHOW_CACHE_TTL_SECONDS;
+        Cache::put($cacheKey, $safe, $ttl);
+
+        return response()->json(['success' => true, 'data' => $safe]);
     }
 
     public function action(Request $request, int $id, string $action)
     {
         abort_unless(in_array($action, ['renew', 'finalize', 'cancel', 'test', 'publish', 'activate', 'deactivate']), 404);
+        $upload = $this->owned($request, $id);
+        Cache::forget("model_upload:show:{$upload->id}");
 
-        return response()->json(['data' => $this->uploads->action($this->owned($request, $id), $action)]);
+        return response()->json(['success' => true, 'data' => $this->uploads->action($upload, $action)]);
     }
 
     public function sync()
     {
-        return response()->json(['data' => $this->uploads->synchronize()]);
+        return response()->json(['success' => true, 'data' => $this->uploads->synchronize()]);
     }
 
     private function owned(Request $request, int $id): ModelUpload

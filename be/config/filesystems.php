@@ -17,6 +17,20 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Reverse-Proxy Download Acceleration (Caddy / Nginx X-Accel-Redirect)
+    |--------------------------------------------------------------------------
+    |
+    | When running Laravel Octane (RoadRunner) behind Caddy or Nginx, streaming
+    | multi-gigabyte ZIP archives through PHP/PSR-7 exhausts PHP memory_limit.
+    | Set DOWNLOAD_ACCEL_HEADER=X-Accel-Redirect so the proxy streams straight
+    | from NVMe via sendfile() using zero PHP RAM.
+    |
+    */
+
+    'download_accel_header' => env('DOWNLOAD_ACCEL_HEADER'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Filesystem Disks
     |--------------------------------------------------------------------------
     |

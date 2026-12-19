@@ -9,6 +9,7 @@ import '../../models/user_model.dart';
 import '../../services/admin_user_service.dart';
 import '../../services/api_client.dart';
 import '../../services/auth_provider.dart';
+import '../../services/locale_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/app_dialog.dart';
 import '../../widgets/async_state_views.dart';
@@ -44,6 +45,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
 
   /// Debounces the search field so we don't fire a request per keystroke.
   Timer? _searchDebounce;
+  int _loadSeq = 0;
 
   @override
   void initState() {
@@ -59,6 +61,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
   }
 
   Future<void> _load() async {
+    final seq = ++_loadSeq;
     setState(() {
       _isLoading = true;
       _error = null;
@@ -72,16 +75,27 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         status: _statusFilter,
       );
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _users = result.items;
         _pagination = result.pagination;
         _isLoading = false;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _error = e.message;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted || seq != _loadSeq) return;
+      setState(() {
+        _error = LocaleProvider.tr(
+          context,
+          id: 'Gagal memuat pengguna: $e',
+          en: 'Failed to load users: $e',
+          listen: false,
+        );
         _isLoading = false;
       });
     }
@@ -125,10 +139,21 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
   Future<void> _toggleStatus(UserModel user) async {
     try {
       await _service.toggleStatus(user.id);
+      if (!mounted) return;
       _showMessage(
         user.isActive
-            ? '${user.name} has been deactivated'
-            : '${user.name} has been activated',
+            ? LocaleProvider.tr(
+                context,
+                id: '${user.name} dinonaktifkan',
+                en: '${user.name} has been deactivated',
+                listen: false,
+              )
+            : LocaleProvider.tr(
+                context,
+                id: '${user.name} diaktifkan',
+                en: '${user.name} has been activated',
+                listen: false,
+              ),
       );
       _load();
     } on ApiException catch (e) {
@@ -152,12 +177,65 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     if (result != null && result.changed) _load();
   }
 
+  Future<void> _showUserDetails(UserModel user) async {
+    String t(String k) => LocaleProvider.of(context, k, listen: false);
+    final fmt = DateFormat('dd MMM yyyy HH:mm');
+    await showAppAlertDialog<void>(
+      context: context,
+      title: user.name,
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _UserDetailLine(t('col.firstName'), user.resolvedFirstName),
+            _UserDetailLine(t('col.lastName'), user.resolvedLastName),
+            _UserDetailLine(t('col.email'), user.email),
+            _UserDetailLine(t('col.phone'), user.phone ?? '—'),
+            _UserDetailLine(t('col.institution'), user.institution ?? '—'),
+            _UserDetailLine(
+              t('col.role'),
+              user.isAdmin ? t('role.admin') : t('role.user'),
+            ),
+            _UserDetailLine(
+              t('col.status'),
+              user.isActive ? t('common.active') : t('common.inactive'),
+            ),
+            _UserDetailLine(
+              t('col.lastLogin'),
+              user.lastLoginAt != null
+                  ? fmt.format(user.lastLoginAt!.toLocal())
+                  : '—',
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            Navigator.pop(context);
+            _changePhoto(user);
+          },
+          child: Text(t('common.photo')),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(t('common.close')),
+        ),
+      ],
+    );
+  }
+
   Future<void> _resetPassword(UserModel user) async {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
     final confirmed = await _confirm(
-      title: 'Reset password',
-      message:
-          'Reset the password for "${user.name}" to the platform default?',
-      confirmLabel: 'RESET',
+      title: tr('Reset kata sandi', 'Reset password'),
+      message: tr(
+        'Reset kata sandi untuk "${user.name}" ke kata sandi default?',
+        'Reset the password for "${user.name}" to the platform default?',
+      ),
+      confirmLabel: tr('RESET', 'RESET'),
     );
     if (confirmed != true) return;
 
@@ -165,16 +243,19 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
       final password = await _service.resetPassword(user.id);
       if (!mounted) return;
 
-      // Surface the new credential so the admin can pass it on.
-      if (!mounted) return;
       await showAppAlertDialog<void>(
         context: context,
-        title: 'Password reset',
+        title: tr('Kata sandi direset', 'Password reset'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('New password for ${user.name}:'),
+            Text(
+              tr(
+                'Kata sandi baru untuk ${user.name}:',
+                'New password for ${user.name}:',
+              ),
+            ),
             const SizedBox(height: 12),
             Container(
               width: double.infinity,
@@ -194,7 +275,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         actions: [
           ElevatedButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('DONE'),
+            child: Text(tr('SELESAI', 'DONE')),
           ),
         ],
       );
@@ -204,17 +285,25 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
   }
 
   Future<void> _delete(UserModel user) async {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
     final confirmed = await _confirm(
-      title: 'Delete user',
-      message: 'Permanently delete "${user.name}"? This cannot be undone.',
-      confirmLabel: 'DELETE',
+      title: tr('Hapus pengguna', 'Delete user'),
+      message: tr(
+        'Hapus permanen "${user.name}"? Tindakan ini tidak dapat dibatalkan.',
+        'Permanently delete "${user.name}"? This cannot be undone.',
+      ),
+      confirmLabel: tr('HAPUS', 'DELETE'),
       destructive: true,
     );
     if (confirmed != true) return;
 
     try {
       await _service.delete(user.id);
-      _showMessage('${user.name} deleted');
+      if (!mounted) return;
+      _showMessage(
+        tr('${user.name} dihapus', '${user.name} deleted'),
+      );
 
       // Step back a page if we just removed the only row on it.
       if (_users.length == 1 && _page > 1) _page--;
@@ -237,7 +326,10 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('CANCEL'),
+          child: Text(
+            LocaleProvider.of(context, 'common.cancel', listen: false)
+                .toUpperCase(),
+          ),
         ),
         ElevatedButton(
           style: destructive
@@ -254,30 +346,41 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isNarrow = MediaQuery.of(context).size.width < 640;
+
     return Padding(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.fromLTRB(
+        isNarrow ? 14 : 24,
+        isNarrow ? 12 : 24,
+        isNarrow ? 14 : 24,
+        isNarrow ? 16 : 24,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildToolbar(),
-          const SizedBox(height: 16),
+          _buildToolbar(isNarrow: isNarrow),
+          const SizedBox(height: 12),
           Expanded(
             child: Container(
               decoration: BoxDecoration(
-                color: AppTheme.surface,
-                border: Border.all(color: AppTheme.border),
+                color: AppColors.surfaceCard,
+                borderRadius: AppRadius.cardBorder,
+                border: Border.all(color: AppColors.borderSubtle),
               ),
-              child: Column(
-                children: [
-                  Expanded(child: _buildContent()),
-                  PaginationBar(
-                    pagination: _pagination,
-                    onPageChanged: (p) {
-                      _page = p;
-                      _load();
-                    },
-                  ),
-                ],
+              child: ClipRRect(
+                borderRadius: AppRadius.cardBorder,
+                child: Column(
+                  children: [
+                    Expanded(child: _buildContent()),
+                    PaginationBar(
+                      pagination: _pagination,
+                      onPageChanged: (p) {
+                        _page = p;
+                        _load();
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -286,78 +389,154 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     );
   }
 
-  Widget _buildToolbar() {
+  Widget _buildToolbar({required bool isNarrow}) {
+    String t(String k) => LocaleProvider.of(context, k);
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+
+    final searchField = TextField(
+      controller: _searchController,
+      onChanged: _onSearchChanged,
+      decoration: InputDecoration(
+        hintText: tr(
+          'Cari nama, email, unit riset…',
+          'Search name, email, institution…',
+        ),
+        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 11,
+        ),
+        suffixIcon: _searchController.text.isEmpty
+            ? null
+            : IconButton(
+                icon: const Icon(Icons.close, size: 16),
+                onPressed: () {
+                  _searchController.clear();
+                  _page = 1;
+                  _load();
+                },
+              ),
+      ),
+    );
+
+    final roleDropdown = _FilterDropdown(
+      hint: t('common.allRoles'),
+      value: _roleFilter,
+      expanded: isNarrow,
+      items: {
+        'admin': t('role.admin'),
+        'user': t('role.user'),
+      },
+      onChanged: (v) {
+        setState(() {
+          _roleFilter = v;
+          _page = 1;
+        });
+        _load();
+      },
+    );
+
+    final statusDropdown = _FilterDropdown(
+      hint: tr('Semua status', 'All statuses'),
+      value: _statusFilter,
+      expanded: isNarrow,
+      items: {
+        'active': t('common.active'),
+        'inactive': t('common.inactive'),
+      },
+      onChanged: (v) {
+        setState(() {
+          _statusFilter = v;
+          _page = 1;
+        });
+        _load();
+      },
+    );
+
+    final refreshBtn = OutlinedButton.icon(
+      onPressed: _isLoading ? null : _load,
+      style: OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        minimumSize: const Size(0, 40),
+      ),
+      icon: const Icon(Icons.refresh_rounded, size: 16),
+      label: Text(
+        t('common.refresh'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+
+    final addUserBtn = ElevatedButton.icon(
+      onPressed: () => _openUserDialog(),
+      style: ElevatedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        minimumSize: const Size(0, 40),
+      ),
+      icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+      label: Text(
+        tr('Tambah Pengguna', 'Add User'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    );
+
+    if (isNarrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          searchField,
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: roleDropdown),
+              const SizedBox(width: 8),
+              Expanded(child: statusDropdown),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: refreshBtn),
+              const SizedBox(width: 8),
+              Expanded(child: addUserBtn),
+            ],
+          ),
+        ],
+      );
+    }
+
     return Wrap(
-      spacing: 12,
-      runSpacing: 12,
+      spacing: 10,
+      runSpacing: 10,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        SizedBox(
-          width: 260,
-          child: TextField(
-            controller: _searchController,
-            onChanged: _onSearchChanged,
-            decoration: InputDecoration(
-              hintText: 'Search name, email, phone',
-              prefixIcon: const Icon(Icons.search, size: 18),
-              isDense: true,
-              suffixIcon: _searchController.text.isEmpty
-                  ? null
-                  : IconButton(
-                      icon: const Icon(Icons.close, size: 16),
-                      onPressed: () {
-                        _searchController.clear();
-                        _page = 1;
-                        _load();
-                      },
-                    ),
-            ),
-          ),
-        ),
-        _FilterDropdown(
-          hint: 'All roles',
-          value: _roleFilter,
-          items: const {'admin': 'Admin', 'user': 'User'},
-          onChanged: (v) {
-            setState(() {
-              _roleFilter = v;
-              _page = 1;
-            });
-            _load();
-          },
-        ),
-        _FilterDropdown(
-          hint: 'All statuses',
-          value: _statusFilter,
-          items: const {'active': 'Active', 'inactive': 'Inactive'},
-          onChanged: (v) {
-            setState(() {
-              _statusFilter = v;
-              _page = 1;
-            });
-            _load();
-          },
-        ),
-        OutlinedButton.icon(
-          onPressed: _isLoading ? null : _load,
-          icon: const Icon(Icons.refresh, size: 16),
-          label: const Text('REFRESH'),
-        ),
-        ElevatedButton.icon(
-          onPressed: () => _openUserDialog(),
-          icon: const Icon(Icons.add, size: 16),
-          label: const Text('ADD USER'),
-        ),
+        SizedBox(width: 260, child: searchField),
+        roleDropdown,
+        statusDropdown,
+        refreshBtn,
+        addUserBtn,
       ],
     );
   }
 
   Widget _buildContent() {
-    if (_isLoading) return const LoadingView(message: 'Loading users...');
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+    if (_isLoading) {
+      return LoadingView(
+        message: tr('Memuat daftar pengguna…', 'Loading users...'),
+      );
+    }
     if (_error != null) return ErrorView(message: _error!, onRetry: _load);
     if (_users.isEmpty) {
-      return const EmptyView(
-        message: 'No users match the current filters.',
+      return EmptyView(
+        message: tr(
+          'Tidak ada pengguna yang cocok dengan filter.',
+          'No users match the current filters.',
+        ),
         icon: Icons.people_outline,
       );
     }
@@ -368,6 +547,160 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        if (constraints.maxWidth < 720) {
+          return RefreshIndicator(
+            onRefresh: _load,
+            child: ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(12),
+              itemCount: _users.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                final user = _users[index];
+                final isSelf = user.id == currentUserId;
+                return Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.canvasLight,
+                    borderRadius: AppRadius.cardBorder,
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          UserAvatar(
+                            avatarPath: user.versionedAvatarPath,
+                            name: user.name,
+                            size: 40,
+                            bordered: false,
+                          ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      user.name,
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.titleSmall,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  if (isSelf) ...[
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      '(${LocaleProvider.of(context, 'chat.you')})',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: AppColors.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              Text(
+                                user.email,
+                                style: Theme.of(context).textTheme.labelSmall,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                                if (user.phone?.trim().isNotEmpty == true)
+                                  Text(
+                                    user.phone!,
+                                    style: Theme.of(context).textTheme.labelSmall,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                if (user.institution?.trim().isNotEmpty == true)
+                                  Text(
+                                    user.institution!,
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(fontSize: 11.5),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                Text(
+                                  '${LocaleProvider.of(context, 'col.lastLogin')}: '
+                                  '${user.lastLoginAt != null ? dateFormat.format(user.lastLoginAt!.toLocal()) : '—'}',
+                                  style: Theme.of(context).textTheme.labelSmall
+                                      ?.copyWith(fontSize: 10.5),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: user.isActive,
+                            onChanged: isSelf ? null : (_) => _toggleStatus(user),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          StatusBadge.role(user.role),
+                          StatusBadge.active(user.isActive),
+                        ],
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Divider(height: 1),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          _CardActionIconButton(
+                            tooltip: LocaleProvider.of(context, 'common.details'),
+                            icon: Icons.info_outline_rounded,
+                            onPressed: () => _showUserDetails(user),
+                          ),
+                          _CardActionIconButton(
+                            tooltip: LocaleProvider.of(context, 'common.photo'),
+                            icon: Icons.photo_camera_outlined,
+                            onPressed: () => _changePhoto(user),
+                          ),
+                          _CardActionIconButton(
+                            tooltip: LocaleProvider.of(context, 'common.edit'),
+                            icon: Icons.edit_outlined,
+                            onPressed: () => _openUserDialog(existing: user),
+                          ),
+                          _CardActionIconButton(
+                            tooltip: LocaleProvider.of(
+                              context,
+                              'common.resetPassword',
+                            ),
+                            icon: Icons.key_rounded,
+                            color: AppColors.crimsonAccent,
+                            onPressed: () => _resetPassword(user),
+                          ),
+                          _CardActionIconButton(
+                            tooltip: isSelf
+                                ? tr(
+                                    'Tidak dapat menghapus akun sendiri',
+                                    'Cannot delete your own account',
+                                  )
+                                : LocaleProvider.of(context, 'common.delete'),
+                            icon: Icons.delete_outline_rounded,
+                            color: isSelf
+                                ? AppColors.borderStrong
+                                : AppColors.statusError,
+                            onPressed: isSelf ? null : () => _delete(user),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        );
+        }
+
         return SingleChildScrollView(
           scrollDirection: Axis.vertical,
           child: SingleChildScrollView(
@@ -376,13 +709,16 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
               constraints: BoxConstraints(minWidth: constraints.maxWidth),
               child: DataTable(
                 headingRowColor: WidgetStateProperty.all(AppTheme.background),
-                columns: const [
-                  DataColumn(label: Text('USER')),
-                  DataColumn(label: Text('EMAIL')),
-                  DataColumn(label: Text('ROLE')),
-                  DataColumn(label: Text('STATUS')),
-                  DataColumn(label: Text('LAST LOGIN')),
-                  DataColumn(label: Text('ACTIONS')),
+                columns: [
+                  DataColumn(label: Text(LocaleProvider.of(context, 'col.firstName'))),
+                  DataColumn(label: Text(LocaleProvider.of(context, 'col.lastName'))),
+                  DataColumn(label: Text(LocaleProvider.of(context, 'col.email'))),
+                  DataColumn(label: Text(LocaleProvider.of(context, 'col.phone'))),
+                  DataColumn(label: Text(LocaleProvider.of(context, 'col.institution'))),
+                  DataColumn(label: Text(LocaleProvider.of(context, 'col.role'))),
+                  DataColumn(label: Text(LocaleProvider.of(context, 'col.status'))),
+                  DataColumn(label: Text(LocaleProvider.of(context, 'col.lastLogin'))),
+                  DataColumn(label: Text(LocaleProvider.of(context, 'col.actions'))),
                 ],
                 rows: _users.map((user) {
                   final isSelf = user.id == currentUserId;
@@ -393,61 +729,41 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         Row(
                           children: [
                             UserAvatar(
-                              avatarPath: user.avatarPath,
+                              avatarPath: user.versionedAvatarPath,
                               name: user.name,
-                              size: 32,
+                              size: 30,
                               bordered: false,
                             ),
-                            const SizedBox(width: 10),
-                            // Name first and in the heavier type, phone under
-                            // it. It was the other way round: the telephone
-                            // number was the bold headline of the row and the
-                            // person's name the small grey line beneath — so a
-                            // list of people was read as a list of numbers.
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Row(
-                                  children: [
-                                    Text(
-                                      user.name,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    if (isSelf) ...[
-                                      const SizedBox(width: 6),
-                                      const Text(
-                                        '(you)',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: AppTheme.textMuted,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                                Text(
-                                  user.phone ?? '—',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: AppTheme.textMuted,
-                                  ),
-                                ),
-                              ],
+                            const SizedBox(width: 8),
+                            Text(
+                              user.resolvedFirstName,
+                              style: const TextStyle(fontWeight: FontWeight.w600),
                             ),
                           ],
                         ),
                       ),
+                      DataCell(Text(user.resolvedLastName.isEmpty ? '—' : user.resolvedLastName)),
                       DataCell(Text(user.email)),
+                      DataCell(Text(user.phone ?? '—')),
+                      DataCell(
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 200),
+                          child: Text(
+                            (user.institution != null &&
+                                    user.institution!.trim().isNotEmpty)
+                                ? user.institution!
+                                : '—',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
                       DataCell(StatusBadge.role(user.role)),
                       DataCell(StatusBadge.active(user.isActive)),
                       DataCell(
                         Text(
                           user.lastLoginAt != null
                               ? dateFormat.format(user.lastLoginAt!.toLocal())
-                              : 'Never',
+                              : '—',
                           style: const TextStyle(fontSize: 12),
                         ),
                       ),
@@ -455,12 +771,17 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         Row(
                           children: [
                             IconButton(
-                              tooltip: 'Edit',
+                              tooltip: LocaleProvider.of(context, 'common.details'),
+                              icon: const Icon(Icons.info_outline_rounded, size: 18),
+                              onPressed: () => _showUserDetails(user),
+                            ),
+                            IconButton(
+                              tooltip: LocaleProvider.of(context, 'common.edit'),
                               icon: const Icon(Icons.edit_outlined, size: 18),
                               onPressed: () => _openUserDialog(existing: user),
                             ),
                             IconButton(
-                              tooltip: 'Change photo',
+                              tooltip: LocaleProvider.of(context, 'common.photo'),
                               icon: const Icon(
                                 Icons.photo_camera_outlined,
                                 size: 18,
@@ -469,8 +790,19 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                             ),
                             IconButton(
                               tooltip: isSelf
-                                  ? 'You cannot change your own status'
-                                  : (user.isActive ? 'Deactivate' : 'Activate'),
+                                  ? tr(
+                                      'Tidak dapat mengubah status akun sendiri',
+                                      'You cannot change your own status',
+                                    )
+                                  : (user.isActive
+                                      ? LocaleProvider.of(
+                                          context,
+                                          'common.disable',
+                                        )
+                                      : LocaleProvider.of(
+                                          context,
+                                          'common.enable',
+                                        )),
                               icon: Icon(
                                 user.isActive
                                     ? Icons.toggle_on
@@ -485,14 +817,20 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                                   : () => _toggleStatus(user),
                             ),
                             IconButton(
-                              tooltip: 'Reset password',
+                              tooltip: LocaleProvider.of(
+                                context,
+                                'common.resetPassword',
+                              ),
                               icon: const Icon(Icons.key_outlined, size: 18),
                               onPressed: () => _resetPassword(user),
                             ),
                             IconButton(
                               tooltip: isSelf
-                                  ? 'You cannot delete your own account'
-                                  : 'Delete',
+                                  ? tr(
+                                      'Tidak dapat menghapus akun sendiri',
+                                      'You cannot delete your own account',
+                                    )
+                                  : LocaleProvider.of(context, 'common.delete'),
                               icon: Icon(
                                 Icons.delete_outline,
                                 size: 18,
@@ -517,34 +855,81 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
   }
 }
 
+/// Compact, uniform icon button for mobile user cards so actions never clip.
+class _CardActionIconButton extends StatelessWidget {
+  final String tooltip;
+  final IconData icon;
+  final Color? color;
+  final VoidCallback? onPressed;
+
+  const _CardActionIconButton({
+    required this.tooltip,
+    required this.icon,
+    this.color,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 38,
+      height: 36,
+      decoration: BoxDecoration(
+        color: AppColors.surfaceCard,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.borderSubtle),
+      ),
+      child: IconButton(
+        tooltip: tooltip,
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints.tightFor(width: 38, height: 36),
+        icon: Icon(
+          icon,
+          size: 18,
+          color: color ?? AppColors.navyPrimary,
+        ),
+        onPressed: onPressed,
+      ),
+    );
+  }
+}
+
 /// Compact dropdown used for the role/status filters.
 class _FilterDropdown extends StatelessWidget {
   final String hint;
   final String? value;
   final Map<String, String> items;
   final ValueChanged<String?> onChanged;
+  final bool expanded;
 
   const _FilterDropdown({
     required this.hint,
     required this.value,
     required this.items,
     required this.onChanged,
+    this.expanded = false,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 48,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      height: 40,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: AppTheme.surface,
-        border: Border.all(color: AppTheme.textMuted),
+        color: AppColors.surfaceCard,
+        borderRadius: AppRadius.inputBorder,
+        border: Border.all(color: AppColors.borderStrong),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String?>(
           value: value,
-          hint: Text(hint, style: const TextStyle(fontSize: 14)),
-          borderRadius: BorderRadius.zero,
+          isExpanded: expanded,
+          hint: Text(
+            hint,
+            style: const TextStyle(fontSize: 13),
+            overflow: TextOverflow.ellipsis,
+          ),
+          borderRadius: AppRadius.inputBorder,
           items: [
             DropdownMenuItem<String?>(value: null, child: Text(hint)),
             ...items.entries.map(
@@ -574,8 +959,10 @@ class _UserFormDialog extends StatefulWidget {
 class _UserFormDialogState extends State<_UserFormDialog> {
   final _formKey = GlobalKey<FormState>();
 
-  late final TextEditingController _name;
+  late final TextEditingController _firstName;
+  late final TextEditingController _lastName;
   late final TextEditingController _phone;
+  late final TextEditingController _institution;
   late final TextEditingController _email;
   late final TextEditingController _password;
 
@@ -589,8 +976,10 @@ class _UserFormDialogState extends State<_UserFormDialog> {
   void initState() {
     super.initState();
     final u = widget.existing;
-    _name = TextEditingController(text: u?.name ?? '');
+    _firstName = TextEditingController(text: u?.resolvedFirstName ?? '');
+    _lastName = TextEditingController(text: u?.resolvedLastName ?? '');
     _phone = TextEditingController(text: u?.phone ?? '');
+    _institution = TextEditingController(text: u?.institution ?? '');
     _email = TextEditingController(text: u?.email ?? '');
     _password = TextEditingController();
     _role = u?.role ?? 'user';
@@ -598,8 +987,10 @@ class _UserFormDialogState extends State<_UserFormDialog> {
 
   @override
   void dispose() {
-    _name.dispose();
+    _firstName.dispose();
+    _lastName.dispose();
     _phone.dispose();
+    _institution.dispose();
     _email.dispose();
     _password.dispose();
     super.dispose();
@@ -613,12 +1004,23 @@ class _UserFormDialogState extends State<_UserFormDialog> {
       _error = null;
     });
 
+    final firstName = _firstName.text.trim();
+    final lastName = _lastName.text.trim();
+    final fullName = '$firstName $lastName'.trim();
+    final phone = _phone.text.trim().isEmpty ? null : _phone.text.trim();
+    final institution = _institution.text.trim().isEmpty
+        ? null
+        : _institution.text.trim();
+
     try {
       if (_isEdit) {
         await widget.service.update(
           id: widget.existing!.id,
-          name: _name.text.trim(),
-          phone: _phone.text.trim().isEmpty ? null : _phone.text.trim(),
+          firstName: firstName,
+          lastName: lastName,
+          name: fullName,
+          phone: phone,
+          institution: institution,
           email: _email.text.trim(),
           role: _role,
         );
@@ -626,8 +1028,11 @@ class _UserFormDialogState extends State<_UserFormDialog> {
         Navigator.pop(context, true);
       } else {
         final result = await widget.service.create(
-          name: _name.text.trim(),
-          phone: _phone.text.trim().isEmpty ? null : _phone.text.trim(),
+          firstName: firstName,
+          lastName: lastName,
+          name: fullName,
+          phone: phone,
+          institution: institution,
           email: _email.text.trim(),
           role: _role,
           password: _password.text.trim().isEmpty
@@ -643,7 +1048,14 @@ class _UserFormDialogState extends State<_UserFormDialog> {
         if (defaultPassword != null) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('User created. Default password: $defaultPassword'),
+              content: Text(
+                LocaleProvider.tr(
+                  context,
+                  id: 'Pengguna dibuat. Kata sandi sementara: $defaultPassword',
+                  en: 'User created. Default password: $defaultPassword',
+                  listen: false,
+                ),
+              ),
               backgroundColor: AppTheme.success,
               duration: const Duration(seconds: 6),
               behavior: SnackBarBehavior.floating,
@@ -662,8 +1074,10 @@ class _UserFormDialogState extends State<_UserFormDialog> {
 
   @override
   Widget build(BuildContext context) {
-    // showAppDialog already clamps width and scrolls; this only supplies the
-    // title / form / actions AlertDialog used to lay out.
+    String t(String k) => LocaleProvider.of(context, k);
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
       child: Column(
@@ -671,7 +1085,9 @@ class _UserFormDialogState extends State<_UserFormDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            _isEdit ? 'Edit user' : 'Add user',
+            _isEdit
+                ? tr('Ubah pengguna', 'Edit user')
+                : tr('Tambah pengguna', 'Add user'),
             style: Theme.of(context).textTheme.headlineSmall,
           ),
           const SizedBox(height: 16),
@@ -699,45 +1115,97 @@ class _UserFormDialogState extends State<_UserFormDialog> {
                   const SizedBox(height: 16),
                 ],
                 TextFormField(
-                  controller: _name,
-                  decoration: const InputDecoration(labelText: 'FULL NAME'),
+                  controller: _firstName,
+                  decoration: InputDecoration(
+                    labelText: t('col.firstName').toUpperCase(),
+                  ),
                   validator: (v) => (v == null || v.trim().isEmpty)
-                      ? 'Full name is required'
+                      ? LocaleProvider.tr(
+                          context,
+                          id: 'Nama depan wajib diisi',
+                          en: 'First name is required',
+                          listen: false,
+                        )
                       : null,
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
-                  controller: _phone,
-                  keyboardType: TextInputType.phone,
-                  // No validator: the field is optional, and Indonesian
-                  // numbers are written +62, 62 and 0 interchangeably, so
-                  // there is no format worth insisting on.
-                  decoration: const InputDecoration(labelText: 'PHONE'),
+                  controller: _lastName,
+                  decoration: InputDecoration(
+                    labelText: t('col.lastName').toUpperCase(),
+                  ),
+                  validator: (v) => (v == null || v.trim().isEmpty)
+                      ? LocaleProvider.tr(
+                          context,
+                          id: 'Nama belakang wajib diisi',
+                          en: 'Last name is required',
+                          listen: false,
+                        )
+                      : null,
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _email,
                   keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(labelText: 'EMAIL'),
+                  decoration: InputDecoration(
+                    labelText: tr('EMAIL INSTITUSIONAL', 'INSTITUTIONAL EMAIL'),
+                  ),
                   validator: (v) {
                     final value = v?.trim() ?? '';
-                    if (value.isEmpty) return 'Email is required';
+                    if (value.isEmpty) {
+                      return LocaleProvider.tr(
+                        context,
+                        id: 'Email wajib diisi',
+                        en: 'Email is required',
+                        listen: false,
+                      );
+                    }
                     if (!RegExp(
                       r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
                     ).hasMatch(value)) {
-                      return 'Enter a valid email address';
+                      return LocaleProvider.tr(
+                        context,
+                        id: 'Masukkan alamat email yang valid',
+                        en: 'Enter a valid email address',
+                        listen: false,
+                      );
                     }
                     return null;
                   },
                 ),
                 const SizedBox(height: 16),
+                TextFormField(
+                  controller: _phone,
+                  keyboardType: TextInputType.phone,
+                  decoration: InputDecoration(
+                    labelText: tr('NOMOR TELEPON', 'PHONE NUMBER'),
+                    hintText: '+6281234567890',
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextFormField(
+                  controller: _institution,
+                  decoration: InputDecoration(
+                    labelText: tr(
+                      'DEPARTEMEN / INSTITUSI',
+                      'DEPARTMENT / INSTITUTION',
+                    ),
+                    hintText: 'Pusat Riset Teknologi Deteksi Radiasi — BRIN',
+                  ),
+                ),
+                const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   initialValue: _role,
-                  decoration: const InputDecoration(labelText: 'ROLE'),
+                  decoration: InputDecoration(
+                    labelText: t('col.role').toUpperCase(),
+                  ),
                   borderRadius: BorderRadius.zero,
-                  items: const [
-                    DropdownMenuItem(value: 'user', child: Text('User')),
-                    DropdownMenuItem(value: 'admin', child: Text('Admin')),
+                  items: [
+                    DropdownMenuItem(value: 'user', child: Text(t('role.user'))),
+                    DropdownMenuItem(
+                      value: 'admin',
+                      child: Text(t('role.admin')),
+                    ),
                   ],
                   onChanged: (v) => setState(() => _role = v ?? 'user'),
                 ),
@@ -745,15 +1213,26 @@ class _UserFormDialogState extends State<_UserFormDialog> {
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: _password,
-                    decoration: const InputDecoration(
-                      labelText: 'PASSWORD (OPTIONAL)',
-                      helperText: 'Leave blank to use user12345678',
+                    decoration: InputDecoration(
+                      labelText: tr(
+                        'KATA SANDI (OPSIONAL)',
+                        'PASSWORD (OPTIONAL)',
+                      ),
+                      helperText: tr(
+                        'Kosongkan untuk memakai kata sandi bawaan',
+                        'Leave blank to use default password',
+                      ),
                     ),
                     obscureText: true,
                     validator: (v) {
                       final value = v?.trim() ?? '';
                       if (value.isNotEmpty && value.length < 8) {
-                        return 'Password must be at least 8 characters';
+                        return LocaleProvider.tr(
+                          context,
+                          id: 'Kata sandi minimal 8 karakter',
+                          en: 'Password must be at least 8 characters',
+                          listen: false,
+                        );
                       }
                       return null;
                     },
@@ -770,7 +1249,7 @@ class _UserFormDialogState extends State<_UserFormDialog> {
                 onPressed: _isSaving
                     ? null
                     : () => Navigator.pop(context, false),
-                child: const Text('CANCEL'),
+                child: Text(t('common.cancel').toUpperCase()),
               ),
               const SizedBox(width: 8),
               ElevatedButton(
@@ -784,9 +1263,44 @@ class _UserFormDialogState extends State<_UserFormDialog> {
                           color: Colors.white,
                         ),
                       )
-                    : Text(_isEdit ? 'SAVE' : 'CREATE'),
+                    : Text(
+                        (_isEdit ? t('common.save') : t('common.create'))
+                            .toUpperCase(),
+                      ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _UserDetailLine extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _UserDetailLine(this.label, this.value);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 108,
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value.trim().isEmpty ? '—' : value,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
           ),
         ],
       ),

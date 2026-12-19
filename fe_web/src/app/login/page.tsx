@@ -2,7 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Brand } from "@/components/brand";
+import { ConnectionStatusDot } from "@/components/connection-status";
+import { Tr } from "@/components/localized-text";
 import { LoginForm } from "@/components/login-form";
+import { LanguageToggle } from "@/lib/i18n";
 import { getCurrentUser } from "@/lib/api";
 
 export const metadata: Metadata = { title: "Login" };
@@ -26,30 +29,44 @@ export default async function LoginPage({
       <section className="auth-copy">
         <Brand />
         <div className="auth-copy__body">
-          <span className="eyebrow eyebrow--light">Secure research workspace</span>
-          <h1>From raw CT data to research insight.</h1>
-          <p>
-            Continue to predictions, research news, and administration
-            tools using your institutional account.
-          </p>
+          <span className="eyebrow eyebrow--light">BRIN · DeepCT-AI v1.0</span>
+          <h1>
+            <Tr
+              id="Ruang Riset CT Deep Learning Multi-Model."
+              en="Multi-Model CT Research Workspace."
+            />
+          </h1>
         </div>
         <p className="auth-copy__footer">Badan Riset dan Inovasi Nasional · 2026</p>
       </section>
       <section className="auth-panel">
         <div className="auth-card">
-          <Link className="auth-card__back" href="/">
-            ← Back to website
-          </Link>
-          <h2>Welcome back</h2>
-          <p>Use the account issued by your administrator.</p>
+          <div className="module-actions" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+            <Link className="auth-card__back" href="/">
+              ← <Tr id="Beranda" en="Home" />
+            </Link>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <ConnectionStatusDot />
+              <LanguageToggle />
+            </div>
+          </div>
+          <h2>DeepCT-AI</h2>
           <LoginForm nextPath={safeNextPath(params.next)} />
           <div className="auth-actions">
-            <Link className="button button--secondary button--wide" href="/request-access">Request access</Link>
-            <Link href="/reset-password">Reset password to default</Link>
+            <Link className="button button--secondary button--wide" href="/request-access">
+              <Tr id="Ajukan Akses" en="Request Access" />
+            </Link>
+            <Link href="/reset-password">
+              <Tr id="Reset Kata Sandi" en="Reset Password" />
+            </Link>
           </div>
-          <p className="auth-help">
-            Password resets are reviewed by an administrator. You will be asked to change the issued password after signing in.
-          </p>
+          <div className="auth-card__footer">
+            <p className="auth-privacy-link">
+              <Link href="/privacy-policy">
+                <Tr id="Kebijakan Privasi" en="Privacy Policy" />
+              </Link>
+            </p>
+          </div>
         </div>
       </section>
     </main>

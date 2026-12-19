@@ -20,13 +20,15 @@ use ZipArchive;
  */
 class PredictionIntake
 {
-    /** Per-frame ceiling; a 1024x1024 16-bit TIFF is ~2 MB. */
-    private const MAX_FRAME_BYTES = 50 * 1024 * 1024;
+    /**
+     * Unlimited archive & frame caps (null = no artificial ceiling; dynamically
+     * bounded by StorageGuard against actual free disk space).
+     */
+    private const MAX_FRAME_BYTES = null;
 
-    /** The ZIP limit also applies to its expanded contents. */
-    private const MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024;
+    private const MAX_EXTRACTED_BYTES = null;
 
-    private const MAX_INPUT_FRAMES = 1000;
+    private const MAX_INPUT_FRAMES = null;
 
     /**
      * @param  string  $absoluteZipPath  a complete ZIP already on local disk
@@ -69,7 +71,7 @@ class PredictionIntake
                 );
             }
 
-            $this->validateFrames($inputFolder);
+            $expectedOutput = $this->validateFrames($inputFolder);
         } catch (IntakeException $e) {
             Storage::deleteDirectory($inputFolder);
             throw $e;
@@ -89,6 +91,7 @@ class PredictionIntake
             // them yet. POST /predictions/{id}/start does that.
             'status' => 'uploaded',
             'input_files_count' => $extracted,
+            'expected_output_files_count' => $expectedOutput,
             'expires_at' => now()->addHours(24),
         ]);
 
@@ -132,6 +135,7 @@ class PredictionIntake
      */
     private function extract(string $absoluteZipPath, string $destination): int
     {
+        @set_time_limit(0);
         $zip = new ZipArchive();
 
         if ($zip->open($absoluteZipPath) !== true) {
@@ -165,8 +169,8 @@ class PredictionIntake
 
                 $stat = $zip->statIndex($i);
                 $size = $stat['size'] ?? null;
-                if (!is_int($size) || $size < 0 || $size > self::MAX_FRAME_BYTES) {
-                    throw new IntakeException("Frame {$filename} exceeds the 50 MB per-file limit.", 422);
+                if (!is_int($size) || $size < 0 || (self::MAX_FRAME_BYTES !== null && $size > self::MAX_FRAME_BYTES)) {
+                    throw new IntakeException("Frame {$filename} has an invalid size.", 422);
                 }
 
                 // Flattening folders must not silently replace a scanned frame.
@@ -177,13 +181,13 @@ class PredictionIntake
                 $names[$flatName] = true;
 
                 $expandedBytes += $size;
-                if ($expandedBytes > self::MAX_EXTRACTED_BYTES) {
-                    throw new IntakeException('The extracted frames exceed the 2 GB archive limit.', 422);
+                if (self::MAX_EXTRACTED_BYTES !== null && $expandedBytes > self::MAX_EXTRACTED_BYTES) {
+                    throw new IntakeException('The extracted frames exceed the archive limit.', 422);
                 }
 
                 $entries[] = [$entry, $filename, $size];
-                if (count($entries) > self::MAX_INPUT_FRAMES) {
-                    throw new IntakeException('The archive contains more than 1000 frames.', 422);
+                if (self::MAX_INPUT_FRAMES !== null && count($entries) > self::MAX_INPUT_FRAMES) {
+                    throw new IntakeException('The archive exceeds the maximum frame count.', 422);
                 }
             }
 
@@ -209,9 +213,10 @@ class PredictionIntake
                 }
 
                 try {
-                    // The second limit checks bytes actually produced, even
-                    // when the ZIP directory reports a smaller size.
-                    $written = stream_copy_to_stream($source, $target, self::MAX_FRAME_BYTES + 1);
+                    // Stream without artificial byte cap; verify exact extracted byte count.
+                    $written = self::MAX_FRAME_BYTES !== null
+                        ? stream_copy_to_stream($source, $target, self::MAX_FRAME_BYTES + 1)
+                        : stream_copy_to_stream($source, $target);
                 } finally {
                     fclose($source);
                     fclose($target);
@@ -233,7 +238,7 @@ class PredictionIntake
      * problems here gives the user an error at upload time rather than after
      * queueing.
      */
-    private function validateFrames(string $folder): void
+    private function validateFrames(string $folder): ?int
     {
         $files = Storage::files($folder);
 
@@ -245,17 +250,19 @@ class PredictionIntake
         }
 
         $numbered = 0;
+        $indices = [];
 
         foreach ($files as $file) {
-            if (Storage::size($file) > self::MAX_FRAME_BYTES) {
+            if (self::MAX_FRAME_BYTES !== null && Storage::size($file) > self::MAX_FRAME_BYTES) {
                 throw new IntakeException(
-                    'Frame ' . basename($file) . ' exceeds the 50 MB per-file limit.',
+                    'Frame ' . basename($file) . ' exceeds the per-file limit.',
                     422
                 );
             }
 
-            if (preg_match('/\d/', pathinfo($file, PATHINFO_FILENAME)) === 1) {
+            if (preg_match('/(\d+)(?!.*\d)/', pathinfo($file, PATHINFO_FILENAME), $match) === 1) {
                 $numbered++;
+                $indices[(int) $match[1]] = true;
             }
         }
 
@@ -266,5 +273,18 @@ class PredictionIntake
                 422
             );
         }
+
+        if (count($indices) < 2) {
+            return null;
+        }
+
+        $keys = array_keys($indices);
+        sort($keys);
+        $expected = 0;
+        for ($i = 0; $i < count($keys) - 1; $i++) {
+            $expected += max(0, $keys[$i + 1] - $keys[$i] - 1);
+        }
+
+        return $expected > 0 ? $expected : null;
     }
 }

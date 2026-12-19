@@ -37,7 +37,7 @@ class ProcessDeepLearningImage implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    /** A single GPU round-trip runs ~20s; a large gap needs many of them. */
+    /** 2-hour job timeout (7200s) aligned with queue retry_after=7260s safety lease. */
     public int $timeout = 7200;
 
     /**
@@ -65,17 +65,31 @@ class ProcessDeepLearningImage implements ShouldQueue
      */
     private const RETRY_DELAY_SECONDS = 120;
 
-    /** Refuse jobs that would take absurdly long rather than hanging for hours. */
-    private const MAX_GENERATED_FRAMES = 200;
+    /** No fixed generated frame cap (null = unlimited, bounded by free storage). */
+    private const MAX_GENERATED_FRAMES = null;
 
     /** Per-request budget for one interpolation round-trip. */
     private const REQUEST_TIMEOUT_SECONDS = 180;
+
+    /** Run PHP cyclic GC every N interpolated frames to free Guzzle php://temp FDs & RAM. */
+    private const GC_EVERY_FRAMES = 10;
+
+    /** Persist live output_files_count progress to DB every N frames or N seconds. */
+    private const PROGRESS_EVERY_FRAMES = 5;
+    private const PROGRESS_INTERVAL_SECONDS = 3.0;
+
+    private int $framesSinceGc = 0;
+    private int $lastPersistedOutputCount = 0;
+    private float $lastProgressPersistAt = 0.0;
+    private float $jobStartedAt = 0.0;
+    private bool $slotClaimed = false;
 
     public function __construct(public AnalysisRecord $record) {}
 
     public function handle(): void
     {
         $startTime = microtime(true);
+        $this->jobStartedAt = $startTime;
         $model = $this->record->model;
 
         if (!$model) {
@@ -88,9 +102,21 @@ class ProcessDeepLearningImage implements ShouldQueue
             return;
         }
 
-        $this->record->update(['status' => 'processing', 'time_scalar' => 0.5,
-            'model_snapshot' => $this->record->model_snapshot ?? app(\App\Services\ModelAdmission::class)->snapshot($model)]);
+        $this->record->update([
+            'status' => 'processing',
+            'processing_started_at' => now(),
+            'output_files_count' => 0,
+            'processing_time_seconds' => 0,
+            'time_scalar' => 0.5,
+            'model_snapshot' => $this->record->model_snapshot ?? app(\App\Services\ModelAdmission::class)->snapshot($model),
+        ]);
+        $this->framesSinceGc = 0;
+        $this->lastPersistedOutputCount = 0;
+        $this->lastProgressPersistAt = microtime(true);
         $model->increment('current_jobs_count');
+        $this->slotClaimed = true;
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\PredictionProgressUpdated($this->record));
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\QueueBoardUpdated(['trigger' => 'processing', 'prediction_id' => $this->record->id]));
 
         try {
             $frames = $this->readInputFrames();
@@ -169,6 +195,8 @@ class ProcessDeepLearningImage implements ShouldQueue
             // Notifier swallows its own failures, so a successful prediction is
             // never marked failed because a notification row would not write.
             Notifier::predictionCompleted($this->record, count($generated));
+            \App\Services\RealtimeBroadcaster::emit(new \App\Events\PredictionProgressUpdated($this->record));
+            \App\Services\RealtimeBroadcaster::emit(new \App\Events\QueueBoardUpdated(['trigger' => 'completed', 'prediction_id' => $this->record->id]));
 
             // The thumbnails that outlive retention, queued rather than
             // rendered here: six frames is ten to fifteen seconds of a single
@@ -180,7 +208,18 @@ class ProcessDeepLearningImage implements ShouldQueue
         } finally {
             // Always release the slot, successful or not, or the model's
             // concurrency counter drifts upward and never recovers.
-            $model->decrement('current_jobs_count');
+            if ($this->slotClaimed) {
+                $this->slotClaimed = false;
+                Model::whereKey($model->id)
+                    ->where('current_jobs_count', '>', 0)
+                    ->decrement('current_jobs_count');
+            }
+            app(\App\Services\StorageGuard::class)->forgetCache();
+
+            // Reclaim any cyclic Guzzle/PSR-7 temp-stream references immediately
+            // so long-lived `queue:work` daemons never hold open /tmp/php* FDs
+            // or elevated RSS between jobs.
+            gc_collect_cycles();
         }
     }
 
@@ -227,6 +266,8 @@ class ProcessDeepLearningImage implements ShouldQueue
             'error_message' => 'The model is not responding. Waiting and trying again '
                 . '(attempt ' . $this->attempts() . ' of ' . $this->tries . ').',
         ]);
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\PredictionProgressUpdated($this->record));
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\QueueBoardUpdated(['trigger' => 'requeued', 'prediction_id' => $this->record->id]));
 
         $this->release(self::RETRY_DELAY_SECONDS);
     }
@@ -266,8 +307,9 @@ class ProcessDeepLearningImage implements ShouldQueue
     public function failed(?\Throwable $e): void
     {
         $this->record->refresh();
+        $wasProcessing = $this->record->isProcessing();
 
-        if ($this->record->isProcessing() || $this->record->isPending()) {
+        if ($wasProcessing || $this->record->isPending()) {
             $message = $e?->getMessage() ?? 'The job failed to run.';
 
             $this->record->update([
@@ -275,9 +317,19 @@ class ProcessDeepLearningImage implements ShouldQueue
                 'error_message' => $message,
             ]);
 
+            // When a worker dies via SIGKILL/OOM/timeout before finally{} runs,
+            // release the model concurrency slot safely so the model never locks up.
+            if ($wasProcessing && $this->record->model_id) {
+                Model::whereKey($this->record->model_id)
+                    ->where('current_jobs_count', '>', 0)
+                    ->decrement('current_jobs_count');
+            }
+
             // A timeout or a crash lands here instead of fail_(), and it is
             // the case where the researcher is *most* in the dark.
             Notifier::predictionFailed($this->record, $message);
+            \App\Services\RealtimeBroadcaster::emit(new \App\Events\PredictionProgressUpdated($this->record));
+            \App\Services\RealtimeBroadcaster::emit(new \App\Events\QueueBoardUpdated(['trigger' => 'failed', 'prediction_id' => $this->record->id]));
         }
     }
 
@@ -336,7 +388,7 @@ class ProcessDeepLearningImage implements ShouldQueue
             );
         }
 
-        if ($total > self::MAX_GENERATED_FRAMES) {
+        if (self::MAX_GENERATED_FRAMES !== null && $total > self::MAX_GENERATED_FRAMES) {
             throw new Exception(
                 "This job would generate {$total} frames, above the limit of " .
                 self::MAX_GENERATED_FRAMES . '. Split the sequence into smaller uploads.'
@@ -441,8 +493,28 @@ class ProcessDeepLearningImage implements ShouldQueue
                 ($left['generation'] > 0 ? 1 : 0) + ($right['generation'] > 0 ? 1 : 0),
         ];
 
+        $this->persistProgressIfDue(count($generated));
+
         $this->interpolateBetween($model, $left, $mid, $generated, $provenance);
         $this->interpolateBetween($model, $mid, $right, $generated, $provenance);
+    }
+
+    /** Throttled DB progress update so Mobile/Web show live frame counts (X / N) & elapsed time. */
+    private function persistProgressIfDue(int $generatedCount): void
+    {
+        $now = microtime(true);
+        if (
+            $generatedCount - $this->lastPersistedOutputCount >= self::PROGRESS_EVERY_FRAMES
+            || ($now - $this->lastProgressPersistAt) >= self::PROGRESS_INTERVAL_SECONDS
+        ) {
+            $this->record->update([
+                'output_files_count' => $generatedCount,
+                'processing_time_seconds' => (int) max(0, round($now - $this->jobStartedAt)),
+            ]);
+            $this->lastPersistedOutputCount = $generatedCount;
+            $this->lastProgressPersistAt = $now;
+            \App\Services\RealtimeBroadcaster::emit(new \App\Events\PredictionProgressUpdated($this->record));
+        }
     }
 
     /**
@@ -481,36 +553,63 @@ class ProcessDeepLearningImage implements ShouldQueue
         string $rightPath,
         string $label
     ): string {
+        $leftBytes = Storage::get($leftPath);
+        $rightBytes = Storage::get($rightPath);
+
         $response = app(WorkerRequest::class)
             ->for($model, self::REQUEST_TIMEOUT_SECONDS)
+            ->retry(
+                3,
+                2000,
+                fn ($exception, $request) => $exception instanceof \Illuminate\Http\Client\ConnectionException
+                    || ($exception instanceof \Illuminate\Http\Client\RequestException
+                        && in_array($exception->response?->status(), [502, 503, 504], true)),
+                throw: false
+            )
             ->attach(
                 'file_t0',
-                Storage::get($leftPath),
+                $leftBytes,
                 basename($leftPath),
                 ['Content-Type' => 'image/tiff']
             )
             ->attach(
                 'file_t2',
-                Storage::get($rightPath),
+                $rightBytes,
                 basename($rightPath),
                 ['Content-Type' => 'image/tiff']
             )
             ->post($model->predictionUrl(), ['time_scalar' => '0.5']);
 
-        if ($response->failed()) {
-            $detail = $this->summarise($response->body());
-            $message = match ($response->status()) {
-                404 => "Model {$model->slug} was not found while generating {$label}.",
-                422 => "Model rejected the input for {$label}: {$detail}",
-                500 => "Model could not be loaded or inference failed for {$label}: {$detail}",
-                default => "Model returned HTTP {$response->status()} while generating {$label}: {$detail}",
-            };
+        unset($leftBytes, $rightBytes);
 
-            throw new Exception($message);
+        try {
+            if ($response->failed()) {
+                $detail = $this->summarise($response->body());
+                $message = match ($response->status()) {
+                    404 => "Model {$model->slug} was not found while generating {$label}.",
+                    422 => "Model rejected the input for {$label}: {$detail}",
+                    500 => "Model could not be loaded or inference failed for {$label}: {$detail}",
+                    default => "Model returned HTTP {$response->status()} while generating {$label}: {$detail}",
+                };
+
+                throw new Exception($message);
+            }
+
+            $body = $response->body();
+            $contentType = strtolower((string) $response->header('Content-Type'));
+        } finally {
+            // Release local response reference and run PHP's cyclic collector
+            // periodically so Guzzle/Laravel PendingRequest reference cycles
+            // (and their >2 MiB php://temp /tmp/php* streams) are destructed
+            // promptly rather than accumulating to ~900 MiB / 440+ FDs.
+            unset($response);
+
+            $this->framesSinceGc++;
+            if ($this->framesSinceGc >= self::GC_EVERY_FRAMES) {
+                gc_collect_cycles();
+                $this->framesSinceGc = 0;
+            }
         }
-
-        $body = $response->body();
-        $contentType = strtolower((string) $response->header('Content-Type'));
 
         // A handled worker error arrives as JSON with HTTP 200.
         if (str_contains($contentType, 'json') || str_starts_with(ltrim($body), '{')) {
@@ -665,5 +764,7 @@ class ProcessDeepLearningImage implements ShouldQueue
         ]);
 
         Notifier::predictionFailed($this->record, $message);
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\PredictionProgressUpdated($this->record));
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\QueueBoardUpdated(['trigger' => 'failed', 'prediction_id' => $this->record->id]));
     }
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/pagination.dart';
+import '../services/locale_provider.dart';
 import '../theme/app_theme.dart';
 
 /// Previous / next controls plus a "1-15 of 42" range label.
@@ -17,6 +18,12 @@ class PaginationBar extends StatelessWidget {
   Widget build(BuildContext context) {
     if (pagination.isEmpty) return const SizedBox.shrink();
 
+    final range = LocaleProvider.trFallbackEn(
+      context,
+      id: pagination.rangeLabel.replaceFirst(' of ', ' dari '),
+      en: pagination.rangeLabel,
+    );
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: const BoxDecoration(
@@ -25,12 +32,16 @@ class PaginationBar extends StatelessWidget {
       child: Row(
         children: [
           Text(
-            pagination.rangeLabel,
+            range,
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const Spacer(),
           IconButton(
-            tooltip: 'Previous page',
+            tooltip: LocaleProvider.trFallbackEn(
+              context,
+              id: 'Halaman sebelumnya',
+              en: 'Previous page',
+            ),
             onPressed: pagination.hasPrevious
                 ? () => onPageChanged(pagination.currentPage - 1)
                 : null,
@@ -39,12 +50,20 @@ class PaginationBar extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Text(
-              'Page ${pagination.currentPage} / ${pagination.lastPage}',
+              LocaleProvider.trFallbackEn(
+                context,
+                id: 'Halaman ${pagination.currentPage} / ${pagination.lastPage}',
+                en: 'Page ${pagination.currentPage} / ${pagination.lastPage}',
+              ),
               style: Theme.of(context).textTheme.labelLarge,
             ),
           ),
           IconButton(
-            tooltip: 'Next page',
+            tooltip: LocaleProvider.trFallbackEn(
+              context,
+              id: 'Halaman berikutnya',
+              en: 'Next page',
+            ),
             onPressed: pagination.hasNext
                 ? () => onPageChanged(pagination.currentPage + 1)
                 : null,

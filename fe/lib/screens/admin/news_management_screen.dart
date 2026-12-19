@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../../models/news_post.dart';
 import '../../models/pagination.dart';
 import '../../services/api_client.dart';
+import '../../services/locale_provider.dart';
 import '../../services/news_service.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/file_extension.dart';
@@ -28,6 +31,8 @@ class NewsManagementScreen extends StatefulWidget {
 
 class _NewsManagementScreenState extends State<NewsManagementScreen> {
   final NewsService _service = NewsService();
+  final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounce;
 
   List<NewsPost> _items = const [];
   Pagination _pagination = const Pagination.empty();
@@ -36,6 +41,7 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
   String? _error;
   int _page = 1;
   String? _statusFilter;
+  int _loadSeq = 0;
 
   int _publishedCount = 0;
   int _draftCount = 0;
@@ -46,7 +52,15 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    final seq = ++_loadSeq;
     setState(() {
       _isLoading = true;
       _error = null;
@@ -56,9 +70,10 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
       final result = await _service.adminList(
         page: _page,
         status: _statusFilter,
+        search: _searchController.text.trim(),
       );
 
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _items = result.page.items;
         _pagination = result.page.pagination;
@@ -67,9 +82,20 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
         _isLoading = false;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _error = e.message;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted || seq != _loadSeq) return;
+      setState(() {
+        _error = LocaleProvider.tr(
+          context,
+          id: 'Gagal memuat berita: $e',
+          en: 'Failed to load news: $e',
+          listen: false,
+        );
         _isLoading = false;
       });
     }
@@ -88,11 +114,65 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
   Future<void> _toggle(NewsPost post) async {
     try {
       final updated = await _service.toggle(post.id);
-      _report(updated.isPublished ? 'Published.' : 'Hidden from the site.');
+      if (!mounted) return;
+      _report(
+        updated.isPublished
+            ? LocaleProvider.tr(
+                context,
+                id: 'Berita diterbitkan.',
+                en: 'Published.',
+                listen: false,
+              )
+            : LocaleProvider.tr(
+                context,
+                id: 'Disembunyikan dari beranda.',
+                en: 'Hidden from the site.',
+                listen: false,
+              ),
+      );
       await _load();
     } on ApiException catch (e) {
       _report(e.message, isError: true);
     }
+  }
+
+  Future<void> _showDetails(NewsPost post) async {
+    String t(String k) => LocaleProvider.of(context, k, listen: false);
+    final fmt = DateFormat('dd MMM yyyy HH:mm');
+    await showAppAlertDialog<void>(
+      context: context,
+      title: post.title,
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${t('col.status')}: ${post.isPublished ? t('common.published') : t('common.draft')} · '
+              '${t('col.sortOrder')}: ${post.sortOrder}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            if (post.publishedAt != null)
+              Text(
+                '${t('col.publishedAt')}: ${fmt.format(post.publishedAt!.toLocal())}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            const SizedBox(height: 10),
+            Text(post.summary, style: const TextStyle(fontWeight: FontWeight.w600)),
+            if (post.body != null && post.body!.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(post.body!),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(t('common.close')),
+        ),
+      ],
+    );
   }
 
   Future<void> _edit([NewsPost? post]) async {
@@ -106,19 +186,26 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
   }
 
   Future<void> _delete(NewsPost post) async {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
     final confirmed = await showAppAlertDialog<bool>(
       context: context,
-      title: 'Delete post',
-      content: Text('Delete "${post.title}"? This cannot be undone.'),
+      title: tr('Hapus berita', 'Delete post'),
+      content: Text(
+        tr(
+          'Hapus "${post.title}"? Tindakan ini tidak dapat dibatalkan.',
+          'Delete "${post.title}"? This cannot be undone.',
+        ),
+      ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('CANCEL'),
+          child: Text(tr('BATAL', 'CANCEL')),
         ),
         ElevatedButton(
           style: ElevatedButton.styleFrom(backgroundColor: AppTheme.error),
           onPressed: () => Navigator.pop(context, true),
-          child: const Text('DELETE'),
+          child: Text(tr('HAPUS', 'DELETE')),
         ),
       ],
     );
@@ -127,7 +214,8 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
 
     try {
       await _service.delete(post.id);
-      _report('Post deleted.');
+      if (!mounted) return;
+      _report(tr('Berita dihapus.', 'Post deleted.'));
       await _load();
     } on ApiException catch (e) {
       _report(e.message, isError: true);
@@ -137,6 +225,8 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
   @override
   Widget build(BuildContext context) {
     final isNarrow = MediaQuery.of(context).size.width < 600;
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
 
     return Padding(
       padding: EdgeInsets.all(isNarrow ? 16 : 24),
@@ -150,38 +240,74 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Research News',
+                      LocaleProvider.of(context, 'nav.news'),
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                     Text(
-                      '$_publishedCount published, $_draftCount draft'
-                      '${_draftCount == 1 ? '' : 's'}',
+                      tr(
+                        '$_publishedCount terbit, $_draftCount draf',
+                        '$_publishedCount published, $_draftCount draft${_draftCount == 1 ? '' : 's'}',
+                      ),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
                 ),
               ),
               IconButton(
-                tooltip: 'Refresh',
+                tooltip: LocaleProvider.of(context, 'common.refresh'),
                 onPressed: _load,
                 icon: const Icon(Icons.refresh, size: 20),
               ),
               ElevatedButton.icon(
                 onPressed: () => _edit(),
+                style: ElevatedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  minimumSize: const Size(0, 38),
+                ),
                 icon: const Icon(Icons.add, size: 16),
-                label: const Text('NEW'),
+                label: Text(
+                  tr('BARU', 'NEW'),
+                  style: const TextStyle(fontSize: 12.5),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 12),
 
+          TextField(
+            controller: _searchController,
+            onChanged: (_) {
+              _searchDebounce?.cancel();
+              _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+                _page = 1;
+                _load();
+              });
+            },
+            decoration: InputDecoration(
+              hintText: LocaleProvider.of(context, 'common.searchPlaceholder'),
+              prefixIcon: const Icon(Icons.search_rounded, size: 18),
+              isDense: true,
+              suffixIcon: _searchController.text.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.close, size: 16),
+                      onPressed: () {
+                        _searchController.clear();
+                        _page = 1;
+                        _load();
+                      },
+                    ),
+            ),
+          ),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 8,
+            runSpacing: 8,
             children: [
-              for (final option in const [
-                (null, 'ALL'),
-                ('published', 'PUBLISHED'),
-                ('draft', 'DRAFTS'),
+              for (final option in [
+                (null, LocaleProvider.of(context, 'common.all')),
+                ('published', LocaleProvider.of(context, 'common.published')),
+                ('draft', LocaleProvider.of(context, 'common.draft')),
               ])
                 _FilterChip(
                   label: option.$2,
@@ -205,12 +331,21 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
   }
 
   Widget _buildBody() {
-    if (_isLoading) return const LoadingView(message: 'Loading posts...');
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+    if (_isLoading) {
+      return LoadingView(
+        message: tr('Memuat berita riset…', 'Loading posts...'),
+      );
+    }
     if (_error != null) return ErrorView(message: _error!, onRetry: _load);
 
     if (_items.isEmpty) {
-      return const EmptyView(
-        message: 'No posts yet — tap NEW to write one',
+      return EmptyView(
+        message: tr(
+          'Belum ada berita — ketuk BARU untuk menulis',
+          'No posts yet — tap NEW to write one',
+        ),
         icon: Icons.article_outlined,
       );
     }
@@ -218,14 +353,19 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
     return Column(
       children: [
         Expanded(
-          child: ListView.separated(
-            itemCount: _items.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (context, index) => _PostCard(
-              post: _items[index],
-              onToggle: () => _toggle(_items[index]),
-              onEdit: () => _edit(_items[index]),
-              onDelete: () => _delete(_items[index]),
+          child: RefreshIndicator(
+            onRefresh: _load,
+            child: ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(),
+              itemCount: _items.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (context, index) => _PostCard(
+                post: _items[index],
+                onDetails: () => _showDetails(_items[index]),
+                onToggle: () => _toggle(_items[index]),
+                onEdit: () => _edit(_items[index]),
+                onDelete: () => _delete(_items[index]),
+              ),
             ),
           ),
         ),
@@ -255,11 +395,13 @@ class _FilterChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return InkWell(
+      borderRadius: AppRadius.pillBorder,
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
         decoration: BoxDecoration(
           color: selected ? AppTheme.primary : AppTheme.surface,
+          borderRadius: AppRadius.pillBorder,
           border: Border.all(
             color: selected ? AppTheme.primary : AppTheme.border,
           ),
@@ -279,12 +421,14 @@ class _FilterChip extends StatelessWidget {
 
 class _PostCard extends StatelessWidget {
   final NewsPost post;
+  final VoidCallback onDetails;
   final VoidCallback onToggle;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
 
   const _PostCard({
     required this.post,
+    required this.onDetails,
     required this.onToggle,
     required this.onEdit,
     required this.onDelete,
@@ -295,96 +439,194 @@ class _PostCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppTheme.surface,
-        border: Border.all(color: AppTheme.border),
+        color: AppColors.surfaceCard,
+        borderRadius: AppRadius.cardBorder,
+        border: Border.all(color: AppColors.borderSubtle),
       ),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 84,
-            height: 64,
-            // AuthedImage, not Image.network: a *draft's* photo is served
-            // only to an administrator, and a plain image request carries no
-            // bearer token. It 404s and shows the placeholder, which looks
-            // exactly like the upload having failed.
-            child: AuthedImage(
-              path: post.imagePath,
-              placeholder: const _Thumb(),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 84,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: AppColors.canvasLight,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                foregroundDecoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.borderSubtle),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SizedBox.expand(
+                  child: AuthedImage(
+                    path: post.imagePath,
+                    fit: BoxFit.cover,
+                    placeholder: const _Thumb(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Text(
-                        post.title,
-                        style: Theme.of(context).textTheme.titleMedium,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      color: post.isPublished
-                          ? AppTheme.successLight
-                          : AppTheme.background,
-                      child: Text(
-                        post.isPublished ? 'PUBLISHED' : 'DRAFT',
-                        style: TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w600,
-                          color: post.isPublished
-                              ? AppTheme.success
-                              : AppTheme.textMuted,
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            post.title,
+                            style: Theme.of(context).textTheme.titleMedium,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: post.isPublished
+                                ? AppTheme.successLight
+                                : AppTheme.background,
+                            borderRadius: AppRadius.pillBorder,
+                          ),
+                          child: Text(
+                            post.isPublished
+                                ? LocaleProvider.of(context, 'common.published')
+                                    .toUpperCase()
+                                : LocaleProvider.of(context, 'common.draft')
+                                    .toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w600,
+                              color: post.isPublished
+                                  ? AppTheme.success
+                                  : AppTheme.textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      post.summary,
+                      style: Theme.of(context).textTheme.bodySmall,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 2,
+                      children: [
+                        Text(
+                          '#${post.sortOrder}',
+                          style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                        ),
+                        if (post.publishedAt != null)
+                          Text(
+                            DateFormat('dd MMM yyyy').format(post.publishedAt!.toLocal()),
+                            style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                          ),
+                        if (post.hasImage)
+                          Text(
+                            LocaleProvider.of(context, 'common.photo'),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppColors.tealAccent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        if (post.hasVideo)
+                          const Text(
+                            'Video',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AppColors.infoAccent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                      ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  post.summary,
-                  style: Theme.of(context).textTheme.bodySmall,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Divider(height: 1),
+          ),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              TextButton.icon(
+                onPressed: onDetails,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                const SizedBox(height: 6),
-                Wrap(
-                  children: [
-                    TextButton.icon(
-                      onPressed: onToggle,
-                      icon: Icon(
-                        post.isPublished
-                            ? Icons.toggle_on
-                            : Icons.toggle_off_outlined,
-                        size: 18,
-                      ),
-                      label: Text(post.isPublished ? 'HIDE' : 'PUBLISH'),
-                    ),
-                    TextButton.icon(
-                      onPressed: onEdit,
-                      icon: const Icon(Icons.edit_outlined, size: 16),
-                      label: const Text('EDIT'),
-                    ),
-                    TextButton.icon(
-                      onPressed: onDelete,
-                      icon: const Icon(Icons.delete_outline, size: 16),
-                      label: const Text('DELETE'),
-                      style: TextButton.styleFrom(
-                        foregroundColor: AppTheme.error,
-                      ),
-                    ),
-                  ],
+                icon: const Icon(Icons.info_outline_rounded, size: 15),
+                label: Text(
+                  LocaleProvider.of(context, 'common.details'),
+                  style: const TextStyle(fontSize: 12),
                 ),
-              ],
-            ),
+              ),
+              TextButton.icon(
+                onPressed: onToggle,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: Icon(
+                  post.isPublished
+                      ? Icons.toggle_on
+                      : Icons.toggle_off_outlined,
+                  size: 17,
+                ),
+                label: Text(
+                  post.isPublished
+                      ? LocaleProvider.of(context, 'common.hide')
+                      : LocaleProvider.of(context, 'common.publish'),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: onEdit,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.edit_outlined, size: 15),
+                label: Text(
+                  LocaleProvider.of(context, 'common.edit'),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: onDelete,
+                icon: const Icon(Icons.delete_outline, size: 15),
+                label: Text(
+                  LocaleProvider.of(context, 'common.delete'),
+                  style: const TextStyle(fontSize: 12),
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.error,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -427,6 +669,8 @@ class _PostEditorState extends State<_PostEditor> {
   late final TextEditingController _title;
   late final TextEditingController _summary;
   late final TextEditingController _body;
+  late final TextEditingController _sortOrder;
+  bool _isPublished = false;
 
   Uint8List? _imageBytes;
   String? _imageName;
@@ -434,15 +678,15 @@ class _PostEditorState extends State<_PostEditor> {
   Uint8List? _videoBytes;
   String? _videoName;
 
-  /// 0..1 while a video is going up, null when none is. A 50 MB upload over
-  /// a tunnel is slow enough that silence reads as a hang.
   double? _videoProgress;
   bool _removeImage = false;
+  bool _removeVideo = false;
 
   bool _saving = false;
   String? _error;
+  int? _createdPostId;
 
-  bool get _isNew => widget.post == null;
+  bool get _isNew => widget.post == null && _createdPostId == null;
 
   @override
   void initState() {
@@ -451,6 +695,8 @@ class _PostEditorState extends State<_PostEditor> {
     _title = TextEditingController(text: post?.title ?? '');
     _summary = TextEditingController(text: post?.summary ?? '');
     _body = TextEditingController(text: post?.body ?? '');
+    _sortOrder = TextEditingController(text: '${post?.sortOrder ?? 0}');
+    _isPublished = post?.isPublished ?? false;
   }
 
   @override
@@ -458,6 +704,7 @@ class _PostEditorState extends State<_PostEditor> {
     _title.dispose();
     _summary.dispose();
     _body.dispose();
+    _sortOrder.dispose();
     super.dispose();
   }
 
@@ -479,7 +726,26 @@ class _PostEditorState extends State<_PostEditor> {
     if (!mounted) return;
 
     if (!hasExtension(file!.name, const ['jpg', 'jpeg', 'png', 'webp'])) {
-      setState(() => _error = 'Choose a JPEG, PNG or WebP image.');
+      setState(
+        () => _error = LocaleProvider.tr(
+          context,
+          id: 'Pilih gambar JPEG, PNG, atau WebP.',
+          en: 'Choose a JPEG, PNG or WebP image.',
+          listen: false,
+        ),
+      );
+      return;
+    }
+
+    if (file.bytes!.length > 4 * 1024 * 1024) {
+      setState(
+        () => _error = LocaleProvider.tr(
+          context,
+          id: 'Ukuran gambar melebihi 4 MB.',
+          en: 'That image is larger than 4 MB.',
+          listen: false,
+        ),
+      );
       return;
     }
 
@@ -507,20 +773,33 @@ class _PostEditorState extends State<_PostEditor> {
     if (!mounted) return;
 
     if (!hasExtension(file!.name, const ['mp4', 'webm'])) {
-      setState(() => _error = 'Choose an MP4 or WebM video.');
+      setState(
+        () => _error = LocaleProvider.tr(
+          context,
+          id: 'Pilih video MP4 atau WebM.',
+          en: 'Choose an MP4 or WebM video.',
+          listen: false,
+        ),
+      );
       return;
     }
 
-    // Checked here as well as server-side, so nobody spends minutes uploading
-    // something that will be refused at the end.
     if (file.bytes!.length > 50 * 1024 * 1024) {
-      setState(() => _error = 'That video is larger than 50 MB.');
+      setState(
+        () => _error = LocaleProvider.tr(
+          context,
+          id: 'Ukuran video melebihi 50 MB.',
+          en: 'That video is larger than 50 MB.',
+          listen: false,
+        ),
+      );
       return;
     }
 
     setState(() {
       _videoBytes = file.bytes;
       _videoName = file.name;
+      _removeVideo = false;
       _error = null;
     });
   }
@@ -535,14 +814,18 @@ class _PostEditorState extends State<_PostEditor> {
 
     try {
       final saved = await _service.save(
-        id: widget.post?.id,
+        id: widget.post?.id ?? _createdPostId,
         title: _title.text.trim(),
         summary: _summary.text.trim(),
         body: _body.text.trim(),
+        sortOrder: int.tryParse(_sortOrder.text.trim()) ?? 0,
+        isPublished: _isPublished,
         imageBytes: _imageBytes,
         imageName: _imageName,
         removeImage: _removeImage,
+        removeVideo: _removeVideo,
       );
+      _createdPostId ??= saved.id;
 
       // After the post, not with it: a new post has no id until it is saved,
       // and the video is attached to an id.
@@ -566,13 +849,22 @@ class _PostEditorState extends State<_PostEditor> {
         _videoProgress = null;
         _error = e.message;
       });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _videoProgress = null;
+        _error = '$e';
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    // showAppDialog already clamps width and scrolls; this only supplies the
-    // title / form / actions AlertDialog used to lay out.
+    String t(String k) => LocaleProvider.of(context, k);
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
       child: Column(
@@ -580,7 +872,7 @@ class _PostEditorState extends State<_PostEditor> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            _isNew ? 'New post' : 'Edit post',
+            _isNew ? tr('Berita baru', 'New post') : tr('Ubah berita', 'Edit post'),
             style: Theme.of(context).textTheme.headlineSmall,
           ),
           const SizedBox(height: 16),
@@ -592,9 +884,14 @@ class _PostEditorState extends State<_PostEditor> {
               children: [
                 TextFormField(
                   controller: _title,
-                  decoration: const InputDecoration(labelText: 'Title'),
+                  decoration: InputDecoration(labelText: t('col.title')),
                   validator: (v) => (v == null || v.trim().isEmpty)
-                      ? 'Title is required'
+                      ? LocaleProvider.tr(
+                          context,
+                          id: 'Judul wajib diisi',
+                          en: 'Title is required',
+                          listen: false,
+                        )
                       : null,
                 ),
                 const SizedBox(height: 16),
@@ -602,12 +899,20 @@ class _PostEditorState extends State<_PostEditor> {
                   controller: _summary,
                   minLines: 2,
                   maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Summary',
-                    hintText: 'The line shown on the slide',
+                  decoration: InputDecoration(
+                    labelText: t('col.summary'),
+                    hintText: tr(
+                      'Ringkasan yang ditampilkan di kartu berita',
+                      'The line shown on the slide',
+                    ),
                   ),
                   validator: (v) => (v == null || v.trim().isEmpty)
-                      ? 'Summary is required'
+                      ? LocaleProvider.tr(
+                          context,
+                          id: 'Ringkasan wajib diisi',
+                          en: 'Summary is required',
+                          listen: false,
+                        )
                       : null,
                 ),
                 const SizedBox(height: 16),
@@ -615,23 +920,45 @@ class _PostEditorState extends State<_PostEditor> {
                   controller: _body,
                   minLines: 3,
                   maxLines: 8,
-                  decoration: const InputDecoration(
-                    labelText: 'Full article (optional)',
-                    hintText: 'Shown behind "Read more"',
+                  decoration: InputDecoration(
+                    labelText: tr(
+                      'Artikel lengkap (opsional)',
+                      'Full article (optional)',
+                    ),
+                    hintText: tr(
+                      'Ditampilkan saat tombol Baca Selengkapnya ditekan',
+                      'Shown behind "Read more"',
+                    ),
                   ),
                 ),
-                // "Slide order" used to sit here. There is no slideshow any
-                // more — the landing page features the newest post and lists
-                // the rest — so a number that decided which slide came first
-                // decided nothing an editor could see. Ordering is by publish
-                // date, which is what a news feed means anyway.
-                //
-                // The column stays in the database and the API still sends it,
-                // so existing values keep sorting as they always did. Nothing
-                // writes one now: `save()` omits the field entirely rather
-                // than sending 0, which would silently renumber a post every
-                // time somebody edited its title.
-                const SizedBox(height: 20),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 110,
+                      child: TextFormField(
+                        controller: _sortOrder,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: LocaleProvider.of(context, 'col.sortOrder'),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          LocaleProvider.of(context, 'common.published'),
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                        value: _isPublished,
+                        onChanged: (v) => setState(() => _isPublished = v),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
 
                 _buildImagePicker(context),
                 const SizedBox(height: 20),
@@ -659,8 +986,8 @@ class _PostEditorState extends State<_PostEditor> {
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
               TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('CANCEL'),
+                onPressed: _saving ? null : () => Navigator.pop(context, _createdPostId != null),
+                child: Text(t('common.cancel').toUpperCase()),
               ),
               const SizedBox(width: 8),
               ElevatedButton(
@@ -674,7 +1001,7 @@ class _PostEditorState extends State<_PostEditor> {
                           color: Colors.white,
                         ),
                       )
-                    : const Text('SAVE'),
+                    : Text(t('common.save').toUpperCase()),
               ),
             ],
           ),
@@ -706,6 +1033,8 @@ class _PostEditorState extends State<_PostEditor> {
   }
 
   Widget _buildImagePicker(BuildContext context) {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
     final existing = widget.post?.imagePath;
     final hasNew = _imageBytes != null;
     final showsExisting = existing != null && !hasNew && !_removeImage;
@@ -713,26 +1042,43 @@ class _PostEditorState extends State<_PostEditor> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Photo', style: Theme.of(context).textTheme.labelLarge),
+        Text(
+          LocaleProvider.of(context, 'common.photo'),
+          style: Theme.of(context).textTheme.labelLarge,
+        ),
         const SizedBox(height: 8),
         _pickerRow(
           button: OutlinedButton.icon(
-            onPressed: _pickImage,
+            onPressed: _saving ? null : _pickImage,
             icon: const Icon(Icons.upload_outlined, size: 16),
-            label: Text(hasNew ? 'CHANGE' : 'CHOOSE'),
+            label: Text(
+              hasNew ? tr('GANTI', 'CHANGE') : tr('PILIH', 'CHOOSE'),
+            ),
           ),
           result: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(
+              Container(
                 width: 96,
                 height: 72,
-                child: hasNew
-                    ? Image.memory(_imageBytes!, fit: BoxFit.cover)
-                    : AuthedImage(
-                        path: showsExisting ? widget.post?.imagePath : null,
-                        placeholder: const _Thumb(),
-                      ),
+                decoration: BoxDecoration(
+                  color: AppColors.canvasLight,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                foregroundDecoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.borderSubtle),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SizedBox.expand(
+                  child: hasNew
+                      ? Image.memory(_imageBytes!, fit: BoxFit.cover)
+                      : AuthedImage(
+                          path: showsExisting ? widget.post?.imagePath : null,
+                          fit: BoxFit.cover,
+                          placeholder: const _Thumb(),
+                        ),
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -743,23 +1089,34 @@ class _PostEditorState extends State<_PostEditor> {
                       hasNew
                           ? (_imageName ?? '')
                           : (_removeImage
-                                ? 'Photo will be removed on save'
+                                ? tr(
+                                    'Foto akan dihapus saat disimpan',
+                                    'Photo will be removed on save',
+                                  )
                                 : (showsExisting
-                                      ? 'A photo is already attached.'
-                                      : 'No photo attached.')),
+                                      ? tr(
+                                          'Foto sudah terpasang.',
+                                          'A photo is already attached.',
+                                        )
+                                      : tr(
+                                          'Belum ada foto.',
+                                          'No photo attached.',
+                                        ))),
                       style: Theme.of(context).textTheme.labelSmall,
                       overflow: TextOverflow.ellipsis,
                     ),
                     if (showsExisting)
                       TextButton(
-                        onPressed: () => setState(() => _removeImage = true),
+                        onPressed: _saving
+                            ? null
+                            : () => setState(() => _removeImage = true),
                         style: TextButton.styleFrom(
                           foregroundColor: AppTheme.error,
                           padding: EdgeInsets.zero,
                           minimumSize: const Size(0, 32),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
-                        child: const Text('REMOVE PHOTO'),
+                        child: Text(tr('HAPUS FOTO', 'REMOVE PHOTO')),
                       ),
                   ],
                 ),
@@ -769,8 +1126,10 @@ class _PostEditorState extends State<_PostEditor> {
         ),
         const SizedBox(height: 6),
         Text(
-          'JPEG, PNG or WebP, up to 4 MB. Images are stored as uploaded — '
-          'nothing on the server can resize them.',
+          tr(
+            'JPEG, PNG, atau WebP, maksimal 4 MB.',
+            'JPEG, PNG or WebP, up to 4 MB.',
+          ),
           style: Theme.of(context).textTheme.labelSmall,
         ),
       ],
@@ -778,8 +1137,10 @@ class _PostEditorState extends State<_PostEditor> {
   }
 
   Widget _buildVideoPicker(BuildContext context) {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
     final chosen = _videoBytes != null;
-    final existing = widget.post?.hasVideo ?? false;
+    final existing = (widget.post?.hasVideo ?? false) && !_removeVideo;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -790,40 +1151,60 @@ class _PostEditorState extends State<_PostEditor> {
           button: OutlinedButton.icon(
             onPressed: _saving ? null : _pickVideo,
             icon: const Icon(Icons.movie_outlined, size: 16),
-            label: Text(chosen || existing ? 'REPLACE' : 'CHOOSE'),
-          ),
-          result: Padding(
-            // Aligns the line of text with the button's own text rather than
-            // with the top of its border.
-            padding: const EdgeInsets.only(top: 10),
-            child: Text(
-              chosen
-                  ? _videoName!
-                  : (existing
-                        ? 'A video is already attached.'
-                        : 'No video attached.'),
-              style: Theme.of(context).textTheme.labelSmall,
-              overflow: TextOverflow.ellipsis,
+            label: Text(
+              chosen || existing
+                  ? tr('GANTI', 'REPLACE')
+                  : tr('PILIH', 'CHOOSE'),
             ),
           ),
+          result: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  chosen
+                      ? _videoName!
+                      : (_removeVideo
+                            ? tr(
+                                'Video akan dihapus saat disimpan',
+                                'Video will be removed on save',
+                              )
+                            : (existing
+                                  ? tr('Video terpasang', 'Video attached')
+                                  : tr('Belum ada video', 'No video attached'))),
+                  style: Theme.of(context).textTheme.labelSmall,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (existing && !chosen)
+                TextButton(
+                  onPressed: _saving
+                      ? null
+                      : () => setState(() => _removeVideo = true),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppTheme.error,
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(tr('HAPUS VIDEO', 'REMOVE VIDEO')),
+                ),
+            ],
+          ),
         ),
-        // Shown only while bytes are moving. 50 MB over a tunnel is slow
-        // enough that silence reads as a hang.
         if (_videoProgress != null) ...[
           const SizedBox(height: 8),
           LinearProgressIndicator(value: _videoProgress),
           const SizedBox(height: 4),
           Text(
-            'Uploading video ${(_videoProgress! * 100).toStringAsFixed(0)}%',
+            tr(
+              'Mengunggah video ${(_videoProgress! * 100).toStringAsFixed(0)}%',
+              'Uploading video ${(_videoProgress! * 100).toStringAsFixed(0)}%',
+            ),
             style: Theme.of(context).textTheme.labelSmall,
           ),
         ],
-        const SizedBox(height: 6),
-        Text(
-          'MP4 or WebM, up to 50 MB. Sent in pieces, because a file that big '
-          'cannot arrive in one request.',
-          style: Theme.of(context).textTheme.labelSmall,
-        ),
       ],
     );
   }

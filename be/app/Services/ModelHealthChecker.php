@@ -377,10 +377,14 @@ class ModelHealthChecker
         // is down overnight would otherwise produce 8,640 identical
         // notifications in a day.
         if ($previous !== $status) {
-            if ($status === 'offline') {
-                Notifier::modelWentOffline($model, $error);
-            } elseif ($previous === 'offline' && $status === 'online') {
-                Notifier::modelBackOnline($model);
+            RealtimeBroadcaster::emit(new \App\Events\ModelStatusChanged($model->fresh() ?? $model));
+            $cooldownKey = "model_notify_cooldown:{$model->id}:{$status}";
+            if (\Illuminate\Support\Facades\Cache::add($cooldownKey, true, now()->addMinutes(15))) {
+                if ($status === 'offline') {
+                    Notifier::modelWentOffline($model, $error);
+                } elseif ($previous === 'offline' && $status === 'online') {
+                    Notifier::modelBackOnline($model);
+                }
             }
         }
 

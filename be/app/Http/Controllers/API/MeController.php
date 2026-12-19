@@ -38,6 +38,13 @@ class MeController extends Controller
             $query->where('activity_type', $type);
         }
 
+        if ($search = trim((string) $request->input('search', ''))) {
+            $query->where(function ($q) use ($search) {
+                $q->where('description', 'like', "%{$search}%")
+                    ->orWhere('activity_type', 'like', "%{$search}%");
+            });
+        }
+
         $activities = $query->orderByDesc('created_at')->paginate($perPage);
 
         return response()->json([
@@ -189,16 +196,16 @@ class MeController extends Controller
 
                 'analyses_total' => (int) $analysesByStatus->sum(),
                 'analyses_by_status' => [
+                    'uploaded' => (int) $analysesByStatus->get('uploaded', 0),
                     'pending' => (int) $analysesByStatus->get('pending', 0),
                     'processing' => (int) $analysesByStatus->get('processing', 0),
                     'completed' => (int) $analysesByStatus->get('completed', 0),
                     'failed' => (int) $analysesByStatus->get('failed', 0),
                 ],
 
-                // Whether a prediction could run right now. Deliberately just a
-                // count -- endpoint URLs stay admin-only.
+                // Count both `online` and `trouble` (live slow worker) consistently with MeController::models() & AdminStatsController.
                 'models_online' => Model::where('is_active', true)
-                    ->where('status', 'online')
+                    ->whereIn('status', ['online', 'trouble'])
                     ->count(),
                 'models_total' => Model::where('is_active', true)->count(),
             ],

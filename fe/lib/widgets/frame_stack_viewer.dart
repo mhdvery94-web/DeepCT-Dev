@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/prediction_frame.dart';
+import '../services/locale_provider.dart';
 import '../theme/app_theme.dart';
 
 /// Scrub through a stack of frames the way ImageJ does.
@@ -70,10 +71,27 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
   /// no sooner. Four keeps the link busy without starving the rest of the app.
   static const int _concurrency = 4;
 
+  /// Stacks up to this size fit comfortably in RAM at once; larger stacks
+  /// (e.g., 950–2,200 CT frames) switch to a bounded sliding window so the
+  /// phone never runs out of memory or stalls waiting for thousands of frames.
+  static const int _eagerThreshold = 40;
+  static const int _windowRadius = 15;
+  static const int _maxWindowBytes = 48;
+
+  final Set<int> _inFlight = {};
+  int _windowEpoch = 0;
+  int? _lastPrefetchCenter;
+
+  bool get _isLargeStack => widget.frames.length > _eagerThreshold;
+
   @override
   void initState() {
     super.initState();
-    _prefetch();
+    if (_isLargeStack) {
+      _prefetchWindow(_index);
+    } else {
+      _prefetch();
+    }
   }
 
   @override
@@ -82,6 +100,81 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
     _playing?.cancel();
     _keys.dispose();
     super.dispose();
+  }
+
+  Future<void> _prefetchWindow(int center, {bool force = false}) async {
+    if (!force &&
+        _lastPrefetchCenter == center &&
+        (_inFlight.contains(center) || _bytes[center] != null || _errors[center] != null)) {
+      return;
+    }
+    _lastPrefetchCenter = center;
+    final epoch = ++_windowEpoch;
+    final len = widget.frames.length;
+    final start = (center - _windowRadius).clamp(0, len - 1);
+    final end = (center + _windowRadius).clamp(0, len - 1);
+
+    // Evict distant cached frames so memory stays tightly bounded.
+    var cachedCount = 0;
+    for (var i = 0; i < len; i++) {
+      if (_bytes[i] != null) cachedCount++;
+    }
+    if (cachedCount > _maxWindowBytes) {
+      final keepStart = (center - _windowRadius - 8).clamp(0, len - 1);
+      final keepEnd = (center + _windowRadius + 8).clamp(0, len - 1);
+      for (var i = 0; i < len; i++) {
+        if ((i < keepStart || i > keepEnd) && _bytes[i] != null) {
+          _bytes[i] = null;
+          _errors[i] = null;
+        }
+      }
+    }
+
+    final targets = <int>[];
+    for (var step = 0; step <= _windowRadius; step++) {
+      final right = center + step;
+      final left = center - step;
+      if (step == 0) {
+        if (_bytes[center] == null && !_inFlight.contains(center)) {
+          targets.add(center);
+        }
+        continue;
+      }
+      if (right <= end && _bytes[right] == null && !_inFlight.contains(right)) {
+        targets.add(right);
+      }
+      if (left >= start && _bytes[left] == null && !_inFlight.contains(left)) {
+        targets.add(left);
+      }
+    }
+    if (targets.isEmpty) return;
+
+    var next = 0;
+    Future<void> worker() async {
+      while (!_disposed && epoch == _windowEpoch) {
+        if (next >= targets.length) return;
+        final i = targets[next++];
+        if (_bytes[i] != null || _inFlight.contains(i)) continue;
+        _inFlight.add(i);
+        try {
+          final bytes = await widget.loader(widget.frames[i].name);
+          if (_disposed) return;
+          _bytes[i] = bytes;
+          _errors[i] = null;
+        } catch (e) {
+          if (_disposed) return;
+          _errors[i] = e;
+        } finally {
+          _inFlight.remove(i);
+        }
+        if (_disposed || !mounted) return;
+        setState(() {});
+      }
+    }
+
+    await Future.wait(
+      List.generate(_concurrency.clamp(1, targets.length), (_) => worker()),
+    );
   }
 
   /// Fetch every frame, nearest to the one being looked at first.
@@ -138,12 +231,15 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
     return order;
   }
 
-  bool get _ready => _done >= widget.frames.length;
+  bool get _ready => _isLargeStack
+      ? (_bytes[_index] != null || _errors[_index] != null)
+      : _done >= widget.frames.length;
 
   void _goTo(int next) {
     final clamped = next.clamp(0, widget.frames.length - 1);
     if (clamped == _index) return;
     setState(() => _index = clamped);
+    if (_isLargeStack) _prefetchWindow(clamped);
   }
 
   void _togglePlay() {
@@ -160,9 +256,19 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
         Duration(milliseconds: (1000 / _fps).round()),
         (_) {
           if (!mounted) return;
+          final nextIdx = (_index + 1) % widget.frames.length;
+          // In large sliding-window mode, wait briefly if the next frame is still landing,
+          // without cancelling an already in-flight fetch for that frame.
+          if (_isLargeStack && _bytes[nextIdx] == null && _errors[nextIdx] == null) {
+            if (!_inFlight.contains(nextIdx)) {
+              _prefetchWindow(nextIdx);
+            }
+            return;
+          }
           // Wraps rather than stopping at the end: a loop is what makes a
           // stack read as motion, and it is what ImageJ's animator does.
-          setState(() => _index = (_index + 1) % widget.frames.length);
+          setState(() => _index = nextIdx);
+          if (_isLargeStack) _prefetchWindow(nextIdx);
         },
       );
     });
@@ -233,7 +339,7 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
           child: Column(
             children: [
               Expanded(child: _buildStage(frame)),
-              if (!_ready) _buildLoading(context),
+              if (!_isLargeStack && !_ready) _buildLoading(context),
               _buildControls(context),
               _buildTrack(context),
             ],
@@ -255,7 +361,11 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
                   child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Text(
-                      'Could not render this frame.\n$error',
+                      LocaleProvider.trFallbackEn(
+                        context,
+                        id: 'Tidak dapat menampilkan frame ini.\n$error',
+                        en: 'Could not render this frame.\n$error',
+                      ),
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: Colors.white70),
                     ),
@@ -290,7 +400,17 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             color: frame.isGenerated ? AppTheme.warning : Colors.white24,
             child: Text(
-              frame.isGenerated ? 'MODEL OUTPUT' : 'INPUT',
+              frame.isGenerated
+                  ? LocaleProvider.trFallbackEn(
+                      context,
+                      id: 'HASIL MODEL',
+                      en: 'MODEL OUTPUT',
+                    )
+                  : LocaleProvider.trFallbackEn(
+                      context,
+                      id: 'INPUT',
+                      en: 'INPUT',
+                    ),
               style: TextStyle(
                 fontSize: 10,
                 fontWeight: FontWeight.w700,
@@ -321,8 +441,11 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Loading frames $_done / ${widget.frames.length} — '
-            'playback is smooth once they are all here',
+            LocaleProvider.trFallbackEn(
+              context,
+              id: 'Memuat frame $_done / ${widget.frames.length} — pemutaran mulus setelah selesai',
+              en: 'Loading frames $_done / ${widget.frames.length} — playback is smooth once they are all here',
+            ),
             style: const TextStyle(color: Colors.white38, fontSize: 11),
           ),
         ],
@@ -339,13 +462,23 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
         children: [
           IconButton(
             key: const Key('frame-step-back'),
-            tooltip: 'Previous frame',
+            tooltip: LocaleProvider.trFallbackEn(
+              context,
+              id: 'Frame sebelumnya',
+              en: 'Previous frame',
+            ),
             onPressed: _index > 0 ? () => _goTo(_index - 1) : null,
             icon: const Icon(Icons.skip_previous, color: Colors.white70),
           ),
           IconButton(
             key: const Key('frame-play'),
-            tooltip: playing ? 'Pause' : 'Play through the stack',
+            tooltip: playing
+                ? LocaleProvider.trFallbackEn(context, id: 'Jeda', en: 'Pause')
+                : LocaleProvider.trFallbackEn(
+                    context,
+                    id: 'Putar stack frame',
+                    en: 'Play through the stack',
+                  ),
             // Only once everything is in memory. Starting the animation
             // mid-load would show exactly the stutter this replaced.
             onPressed: _ready ? _togglePlay : null,
@@ -357,16 +490,20 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
           ),
           IconButton(
             key: const Key('frame-step-forward'),
-            tooltip: 'Next frame',
+            tooltip: LocaleProvider.trFallbackEn(
+              context,
+              id: 'Frame berikutnya',
+              en: 'Next frame',
+            ),
             onPressed: _index < widget.frames.length - 1
                 ? () => _goTo(_index + 1)
                 : null,
             icon: const Icon(Icons.skip_next, color: Colors.white70),
           ),
           const Spacer(),
-          const Text(
-            'Speed',
-            style: TextStyle(color: Colors.white38, fontSize: 11),
+          Text(
+            LocaleProvider.trFallbackEn(context, id: 'Kecepatan', en: 'Speed'),
+            style: const TextStyle(color: Colors.white38, fontSize: 11),
           ),
           const SizedBox(width: 8),
           for (final fps in const [4, 8, 15])
@@ -443,8 +580,16 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
             ),
           Text(
             frame.isGenerated
-                ? 'Interpolated by the model'
-                : 'Uploaded boundary frame',
+                ? LocaleProvider.trFallbackEn(
+                    context,
+                    id: 'Hasil interpolasi model',
+                    en: 'Interpolated by the model',
+                  )
+                : LocaleProvider.trFallbackEn(
+                    context,
+                    id: 'Frame input yang diunggah',
+                    en: 'Uploaded boundary frame',
+                  ),
             style: TextStyle(
               color: frame.isGenerated ? AppTheme.warning : Colors.white54,
               fontSize: 12,

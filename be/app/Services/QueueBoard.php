@@ -55,11 +55,13 @@ class QueueBoard
      */
     public function minutesPerJob(): int
     {
-        $seconds = AnalysisRecord::where('status', 'completed')
+        $samples = AnalysisRecord::where('status', 'completed')
             ->where('processing_time_seconds', '>', 0)
             ->latest('updated_at')
             ->limit(self::SAMPLE_SIZE)
-            ->avg('processing_time_seconds');
+            ->pluck('processing_time_seconds');
+
+        $seconds = $samples->isEmpty() ? null : $samples->avg();
 
         if (!$seconds) {
             return self::NO_HISTORY_FALLBACK;
@@ -83,11 +85,7 @@ class QueueBoard
 
         foreach (
             AnalysisRecord::where('status', 'pending')
-                ->orderBy('created_at')
-                // Two uploads finalised in the same second is ordinary, and
-                // `created_at` alone leaves their order to whatever the
-                // database happens to return. `id` is the tie-break because
-                // it is the order they were actually accepted in.
+                ->orderByRaw('COALESCE(queued_at, created_at) ASC')
                 ->orderBy('id')
                 ->pluck('id') as $id
         ) {
@@ -136,12 +134,18 @@ class QueueBoard
         $records = AnalysisRecord::whereIn('status', ['processing', 'pending'])
             // Eager-loaded, or a queue of thirty costs sixty extra queries.
             ->with(['user:id,name,email', 'model:id,name,version'])
-            ->orderBy('created_at')
+            ->orderByRaw('COALESCE(queued_at, created_at) ASC')
             ->orderBy('id')
             ->get();
 
         $perJob = $this->minutesPerJob();
-        $positions = $this->positions();
+
+        // Derive waiting positions directly from $records instead of querying DB twice.
+        $positions = [];
+        $place = 0;
+        foreach ($records->where('status', 'pending') as $pendingRecord) {
+            $positions[$pendingRecord->id] = ++$place;
+        }
 
         $running = $this->rowsFor($records, 'processing', $positions, $perJob);
         $waiting = $this->rowsFor($records, 'pending', $positions, $perJob);
@@ -180,25 +184,23 @@ class QueueBoard
     private function row(AnalysisRecord $record, array $positions, int $perJob): array
     {
         $place = $positions[$record->id] ?? null;
-        $elapsed = max(0, now()->diffInSeconds($record->created_at, absolute: true));
+        $clockStart = $record->status === 'processing'
+            ? ($record->processing_started_at ?? $record->queued_at ?? $record->created_at)
+            : ($record->queued_at ?? $record->created_at);
+        $elapsed = $clockStart ? max(0, (int) now()->diffInSeconds($clockStart, absolute: true)) : 0;
 
         return [
             'id' => $record->id,
             'job_id' => $record->job_id,
+            'file_name' => $record->file_name,
             'status' => $record->status,
 
-            // The whole point of the screen. `user_id` cascades, so an
-            // ownerless queued row cannot actually occur — the null branch is
-            // here because the column permits it, not because anything is
-            // known to produce it.
             'user' => $record->user ? [
                 'id' => $record->user->id,
                 'name' => $record->user->name,
                 'email' => $record->user->email,
             ] : null,
 
-            // `model_id` is `set null`, so this one genuinely happens: a model
-            // deregistered while its work is still queued.
             'model' => $record->model ? [
                 'id' => $record->model->id,
                 'name' => $record->model->name,
@@ -206,10 +208,13 @@ class QueueBoard
             ] : null,
 
             'input_files_count' => $record->input_files_count,
+            'output_files_count' => (int) ($record->output_files_count ?? 0),
+            'expected_output_files_count' => $record->expected_output_files_count,
+            'processing_time_seconds' => $record->processing_time_seconds,
+            'processing_started_at' => $record->processing_started_at?->toIso8601String(),
+            'queued_at' => $record->queued_at?->toIso8601String(),
+            'error_message' => $record->error_message,
 
-            // For a waiting job this is how long it has waited; for a running
-            // one, how long it has been running. Same clock, and the status
-            // beside it says which question it answers.
             'elapsed_seconds' => $elapsed,
 
             'queue_position' => $place,

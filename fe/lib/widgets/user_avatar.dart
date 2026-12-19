@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/user_model.dart';
+import '../services/locale_provider.dart';
 import '../theme/app_theme.dart';
 import 'authed_image.dart';
 
@@ -15,6 +16,9 @@ class UserAvatar extends StatelessWidget {
   /// no photo.
   final String? avatarPath;
 
+  /// Optional cache-busting version hash (`avatar_version`).
+  final String? avatarVersion;
+
   /// Used for the initials and to pick a stable colour.
   final String name;
 
@@ -26,6 +30,7 @@ class UserAvatar extends StatelessWidget {
   const UserAvatar({
     super.key,
     required this.avatarPath,
+    this.avatarVersion,
     required this.name,
     this.size = 36,
     this.bordered = true,
@@ -69,23 +74,41 @@ class UserAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final path = avatarPath;
+    String? path = avatarPath;
+    if (path != null &&
+        path.isNotEmpty &&
+        avatarVersion != null &&
+        avatarVersion!.isNotEmpty &&
+        !path.contains('v=')) {
+      final sep = path.contains('?') ? '&' : '?';
+      path = '$path${sep}v=${Uri.encodeQueryComponent(avatarVersion!)}';
+    }
 
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: _tint.withValues(alpha: 0.12),
-        border: bordered ? Border.all(color: AppTheme.border) : null,
+        color: Color.alphaBlend(_tint.withValues(alpha: 0.14), Colors.white),
+        shape: BoxShape.circle,
       ),
-      clipBehavior: Clip.hardEdge,
+      foregroundDecoration: bordered
+          ? BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.9),
+                width: 1.6,
+              ),
+            )
+          : null,
+      clipBehavior: Clip.antiAlias,
       // Loading, missing and failed all fall back to the frame rather than a
       // broken-image glyph.
-      child: AuthedImage(
-        path: path,
-        width: size,
-        height: size,
-        placeholder: _buildInitials(context),
+      child: SizedBox.expand(
+        child: AuthedImage(
+          path: path,
+          fit: BoxFit.cover,
+          placeholder: _buildInitials(context),
+        ),
       ),
     );
   }
@@ -125,11 +148,12 @@ class AvatarButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Tooltip(
-      message: 'Change photo',
+      message: LocaleProvider.isIndonesian(context) ? 'Ubah foto' : 'Change photo',
       child: InkWell(
+        customBorder: const CircleBorder(),
         onTap: onTap,
         child: UserAvatar(
-          avatarPath: user?.avatarPath,
+          avatarPath: user?.versionedAvatarPath,
           name: user?.name ?? '?',
           size: size,
         ),

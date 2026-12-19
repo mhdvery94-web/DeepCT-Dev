@@ -1,28 +1,18 @@
 class ApiConfig {
   /// Backend base URL, including the `/api` prefix.
   ///
-  /// Points at the Raspberry Pi API's reserved ngrok tunnel.
-  /// The intended production address is
-  /// `https://api.brin.fajrianhost.my.id/api`, and it was briefly the default
-  /// here — but that subdomain has no DNS record yet (the parent domain
-  /// resolves; `api.brin` returns NXDOMAIN), so every build made without an
-  /// override failed to connect, on web and Android alike. Switch back once
-  /// the record exists and the backend is actually deployed behind it, not
-  /// before: a default that does not resolve breaks the app for anyone who
-  /// forgets the flag.
-  ///
-  /// This is a *reserved* ngrok domain, so it survives tunnel restarts. It
-  /// only reaches a backend while someone is running `ngrok http 8000` on the
-  /// machine hosting Octane.
+  /// Defaults directly to the Raspberry Pi 5 self-hosted gateway over the
+  /// private NetBird mesh (`http://100.85.94.74:8088/api`) — NO Vercel and
+  /// NO Ngrok tunnel required.
   ///
   /// Every other target is supplied at build time:
   ///
   /// ```
+  /// # Android device over NetBird mesh (default)
+  /// flutter build apk --dart-define=API_BASE_URL=http://100.85.94.74:8088/api
+  ///
   /// # Android emulator talking to the host machine
   /// flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000/api
-  ///
-  /// # Real device on the same Wi-Fi as the backend
-  /// flutter build apk --dart-define=API_BASE_URL=http://192.168.1.10:8000/api
   ///
   /// # Web against a local backend (the backend must allow the origin)
   /// flutter run -d chrome --dart-define=API_BASE_URL=http://127.0.0.1:8000/api
@@ -32,11 +22,11 @@ class ApiConfig {
   /// `android:usesCleartextTraffic="true"`.
   static const String baseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://zestfully-usable-pledge.ngrok-free.dev/api',
+    defaultValue: 'http://100.85.94.74:8088/api',
   );
 
   // Timeouts
-  static const int connectTimeout = 30000; // 30 seconds
+  static const int connectTimeout = 12000; // 12 seconds (snappy fail if VPN off)
   static const int receiveTimeout = 30000; // 30 seconds
 
   // API Endpoints
@@ -47,9 +37,10 @@ class ApiConfig {
   // Public: request an account from the landing page
   static const String accessRequests = '/access-requests';
 
-  // IT support, as messaging. The researcher's thread takes no id: they have
-  // exactly one, so "mine" is the only thing it could mean.
+  // IT support & unified cross-account messaging.
   static const String messages = '/messages';
+  static const String chatAccounts = '/chat/accounts';
+  static const String chatThreads = '/chat/threads';
 
   // The bell
   static const String notifications = '/notifications';
@@ -64,7 +55,11 @@ class ApiConfig {
   static const String adminNews = '/admin/news';
 
   static const String adminModels = '/admin/models';
+  static const String adminModelUploads = '/admin/model-uploads';
   static const String adminActivities = '/admin/activities';
+  static const String adminQueue = '/admin/queue';
+  static const String adminStorage = '/admin/storage';
+  static const String adminStorageCleanup = '/admin/storage/cleanup';
 
   // Self-service endpoints (any signed-in user, not admin-only)
   static const String meAvatar = '/me/avatar';

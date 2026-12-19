@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Token storage that a broken keystore cannot take the whole app down with.
@@ -10,26 +11,28 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 /// preferences onto a device whose keystore never held the key, leaves bytes
 /// that can never be decrypted — the read throws, and it throws every time.
 ///
-/// A throw inside an interceptor fails the *entire request*, which is why the
-/// symptom was never "you are signed out". It was a landing page with no
-/// research news — `/api/news` is public and needs no token at all, yet the
-/// interceptor ran first and never got there — and a sign-in that answered
-/// **"An unexpected error occurred"**, because a `DioException` wrapping a
-/// `PlatformException` carries no response and lands in that fallback branch.
-/// Both halves looked like a backend that was down. The backend was fine.
-///
-/// So the bargain here is asymmetric, and deliberately so:
-///
-/// * A **read** that fails answers `null` and throws the unreadable data away.
-///   That costs one sign-in and repairs the device permanently; keeping the
-///   bytes would fail every read forever.
-/// * A **write** or **delete** that fails costs this session's cached token
-///   and nothing else. The token was already issued — losing the cache is not
-///   worth failing the login that earned it.
+/// Furthermore, `flutter_secure_storage` 9.2.4 on Android catches
+/// `FileNotFoundException` without resolving the platform `MethodChannel`
+/// result, which can leave an un-timed `read()` hanging forever on splash.
+/// We therefore:
+/// 1. Pass `AndroidOptions(resetOnError: true)` so the native plugin resets
+///    corrupted encrypted prefs safely.
+/// 2. Serialize plugin operations through a FIFO queue so concurrent first-boot
+///    reads (e.g. auth token + saved locale) never race Android Keystore init.
+/// 3. Bound every plugin call with a strict timeout ([operationTimeout]) so a
+///    stalled platform channel can never freeze app startup.
 class SecureStore {
   const SecureStore._();
 
-  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+  static const FlutterSecureStorage _storage = FlutterSecureStorage(
+    aOptions: AndroidOptions(resetOnError: true),
+  );
+
+  static const Duration operationTimeout = Duration(seconds: 3);
+
+  /// Currently in-flight plugin call (if any), used to serialize real plugin
+  /// operations on Android without adding an extra microtask hop when idle.
+  static Future<void>? _inFlight;
 
   /// Replace the plugin. Tests only — production leaves every one of these
   /// null and talks to the real store.
@@ -37,61 +40,117 @@ class SecureStore {
   static Future<void> Function(String key, String value)? debugWrite;
   static Future<void> Function(String key)? debugDelete;
   static Future<void> Function()? debugDeleteAll;
+  static Duration? debugTimeout;
 
   static void resetForTests() {
     debugRead = null;
     debugWrite = null;
     debugDelete = null;
     debugDeleteAll = null;
+    debugTimeout = null;
+    _inFlight = null;
   }
 
-  /// The value, or `null` — never a throw.
+  static Duration get _effectiveTimeout => debugTimeout ?? operationTimeout;
+
+  static Future<T> _serialized<T>(Future<T> Function() action) {
+    final prev = _inFlight;
+    final Future<T> run = prev == null
+        ? action()
+        : prev.catchError((_) {}).then((_) => action());
+
+    final done = run.then<void>((_) {}, onError: (_) {});
+    _inFlight = done;
+    done.whenComplete(() {
+      if (identical(_inFlight, done)) {
+        _inFlight = null;
+      }
+    });
+    return run;
+  }
+
+  /// The value, or `null` — never a throw and never an unbounded hang.
   static Future<String?> read(String key) async {
-    try {
-      final reader = debugRead;
-      return reader != null ? await reader(key) : await _storage.read(key: key);
-    } catch (_) {
-      // Unreadable data stays unreadable, so it has to go: every later read
-      // would throw on exactly the same bytes.
-      await _wipe();
-      return null;
+    final reader = debugRead;
+    if (reader != null) {
+      try {
+        return await reader(key).timeout(_effectiveTimeout);
+      } on TimeoutException {
+        return null;
+      } catch (_) {
+        await _wipe();
+        return null;
+      }
     }
+
+    return _serialized<String?>(() async {
+      try {
+        return await _storage.read(key: key).timeout(_effectiveTimeout);
+      } on TimeoutException {
+        // Platform channel stalled (e.g. FileNotFoundException / Keystore hang):
+        // never block startup waiting on it.
+        return null;
+      } catch (_) {
+        // Unreadable data stays unreadable, so it has to go: every later read
+        // would throw on exactly the same bytes.
+        await _wipeDirect();
+        return null;
+      }
+    });
   }
 
   static Future<void> write(String key, String value) async {
-    try {
-      final writer = debugWrite;
-      if (writer != null) {
-        await writer(key, value);
-      } else {
-        await _storage.write(key: key, value: value);
-      }
-    } catch (_) {
-      // Caching the token is a convenience; the sign-in already succeeded.
+    final writer = debugWrite;
+    if (writer != null) {
+      try {
+        await writer(key, value).timeout(_effectiveTimeout);
+      } catch (_) {}
+      return;
     }
+
+    await _serialized<void>(() async {
+      try {
+        await _storage
+            .write(key: key, value: value)
+            .timeout(_effectiveTimeout);
+      } catch (_) {
+        // Caching the token is a convenience; the sign-in already succeeded.
+      }
+    });
   }
 
   static Future<void> delete(String key) async {
-    try {
-      final deleter = debugDelete;
-      if (deleter != null) {
-        await deleter(key);
-      } else {
-        await _storage.delete(key: key);
-      }
-    } catch (_) {
-      // Signing out locally is what matters, and the caller does that itself.
+    final deleter = debugDelete;
+    if (deleter != null) {
+      try {
+        await deleter(key).timeout(_effectiveTimeout);
+      } catch (_) {}
+      return;
     }
+
+    await _serialized<void>(() async {
+      try {
+        await _storage.delete(key: key).timeout(_effectiveTimeout);
+      } catch (_) {
+        // Signing out locally is what matters, and the caller does that itself.
+      }
+    });
   }
 
   static Future<void> _wipe() async {
+    final wipe = debugDeleteAll;
+    if (wipe != null) {
+      try {
+        await wipe().timeout(_effectiveTimeout);
+      } catch (_) {}
+      return;
+    }
+    await _serialized<void>(_wipeDirect);
+  }
+
+  static Future<void> _wipeDirect() async {
     try {
-      final wipe = debugDeleteAll;
-      if (wipe != null) {
-        await wipe();
-      } else {
-        await _storage.deleteAll();
-      }
+      await _storage.deleteAll().timeout(_effectiveTimeout);
     } catch (_) {
       // Nothing further to try. The read has already answered `null`, which is
       // the answer that keeps the request alive.

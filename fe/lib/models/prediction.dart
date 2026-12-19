@@ -13,6 +13,10 @@ class Prediction {
   final String? fileName;
   final int inputFilesCount;
   final int outputFilesCount;
+  final int? expectedOutputFilesCount;
+  final int? processingTimeSeconds;
+  final DateTime? processingStartedAt;
+  final DateTime? updatedAt;
 
   /// Names of the frames the model generated, once completed.
   final List<String> interpolatedFrames;
@@ -67,6 +71,10 @@ class Prediction {
     this.fileName,
     required this.inputFilesCount,
     required this.outputFilesCount,
+    this.expectedOutputFilesCount,
+    this.processingTimeSeconds,
+    this.processingStartedAt,
+    this.updatedAt,
     this.interpolatedFrames = const [],
     this.modelName,
     this.modelVersion,
@@ -116,6 +124,12 @@ class Prediction {
       fileName: json['file_name']?.toString(),
       inputFilesCount: _toInt(json['input_files_count']),
       outputFilesCount: _toInt(json['output_files_count']),
+      expectedOutputFilesCount: _toIntOrNull(
+        json['expected_output_files_count'],
+      ),
+      processingTimeSeconds: _toIntOrNull(json['processing_time_seconds']),
+      processingStartedAt: _toDate(json['processing_started_at']),
+      updatedAt: _toDate(json['updated_at']),
       interpolatedFrames: frames,
       modelName: model is Map ? model['name']?.toString() : null,
       modelVersion: model is Map ? model['version']?.toString() : null,
@@ -168,6 +182,13 @@ class Prediction {
 
   /// Still moving, so the UI should keep polling.
   bool get isActive => isPending || isProcessing;
+
+  /// Determinate 0..1 fraction while processing, when total expected frames is known.
+  double? get processingProgress {
+    final expected = expectedOutputFilesCount;
+    if (expected == null || expected <= 0) return null;
+    return (outputFilesCount / expected).clamp(0.0, 1.0);
+  }
 
   /// True when the results can still be downloaded.
   bool get canDownload =>

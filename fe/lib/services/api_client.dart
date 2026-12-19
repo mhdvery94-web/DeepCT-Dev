@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import '../config/api_config.dart';
+import 'connection_monitor.dart';
 import 'secure_store.dart';
 
 /// Thrown when the API returns a non-2xx response or the request fails.
@@ -118,16 +119,23 @@ class ApiClient {
     required FormData data,
     String method = 'POST',
     ProgressCallback? onSendProgress,
+    CancelToken? cancelToken,
     Duration sendTimeout = const Duration(minutes: 10),
     Duration receiveTimeout = const Duration(minutes: 5),
   }) async {
+    var effectiveMethod = method.toUpperCase();
+    if (effectiveMethod == 'PATCH' || effectiveMethod == 'PUT') {
+      data.fields.add(MapEntry('_method', effectiveMethod));
+      effectiveMethod = 'POST';
+    }
     return _send(
       () => _dio.request(
         path,
         data: data,
+        cancelToken: cancelToken,
         onSendProgress: onSendProgress,
         options: Options(
-          method: method,
+          method: effectiveMethod,
           sendTimeout: sendTimeout,
           receiveTimeout: receiveTimeout,
           // FormData sets its own multipart boundary; leaving the JSON
@@ -223,6 +231,7 @@ class ApiClient {
   ) async {
     try {
       final response = await request();
+      ConnectionMonitor.instance.reportConnected();
       final data = response.data;
 
       if (data is Map) {
@@ -259,25 +268,31 @@ class ApiClient {
   }
 
   ApiException _translate(DioException error) {
+    if (error.type == DioExceptionType.cancel) {
+      return const ApiException(
+        'Proses dibatalkan oleh pengguna.',
+        errorCode: 'cancelled',
+      );
+    }
+
     if (error.type == DioExceptionType.connectionTimeout ||
         error.type == DioExceptionType.receiveTimeout ||
         error.type == DioExceptionType.sendTimeout) {
+      ConnectionMonitor.instance.reportDisconnected();
       return const ApiException(
-        'Connection timeout. Please check your connection and try again.',
+        'Koneksi ke server habis waktu (timeout). Pastikan jaringan internet & VPN NetBird aktif lalu coba lagi.',
       );
     }
 
     if (error.type == DioExceptionType.connectionError) {
-      // Name the address. This one message covers a backend that is down, a
-      // closed tunnel, and a build pointing at a hostname that does not
-      // resolve — and only the first is about the backend. Saying "make sure
-      // the backend is running" and nothing else once sent someone checking a
-      // server that was answering fine, while the app was asking a subdomain
-      // that had never been created.
+      ConnectionMonitor.instance.reportDisconnected();
       return ApiException(
-        'Cannot reach the server at ${ApiConfig.baseUrl} — check that this '
-        'address is correct and that the backend is running.',
+        'Koneksi ke server terputus (${ApiConfig.baseUrl}). Pastikan jaringan internet & VPN NetBird aktif lalu coba lagi.',
       );
+    }
+
+    if (error.response != null) {
+      ConnectionMonitor.instance.reportConnected();
     }
 
     final status = error.response?.statusCode;
@@ -336,6 +351,13 @@ class ApiClient {
         errorCode: data['error_code'] is String
             ? data['error_code'] as String
             : null,
+      );
+    }
+
+    if (status == 502 || status == 503 || status == 504) {
+      return ApiException(
+        'Server sedang tidak dapat dijangkau (HTTP $status). Periksa koneksi lalu coba lagi.',
+        statusCode: status,
       );
     }
 

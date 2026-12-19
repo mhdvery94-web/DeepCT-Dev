@@ -51,9 +51,12 @@ export async function POST(request: Request) {
       data: { user: payload.data.user },
     });
 
+    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0].trim();
+    const isHttps = forwardedProto ? forwardedProto === "https" : new URL(request.url).protocol === "https:";
+
     response.cookies.set(AUTH_COOKIE_NAME, payload.data.token, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
+      secure: isHttps,
       sameSite: "lax",
       path: "/",
       maxAge: AUTH_MAX_AGE_SECONDS,

@@ -1,5 +1,8 @@
-const MAX_ARCHIVE_BYTES = 2 * 1024 ** 3;
-const MAX_FRAME_BYTES = 50 * 1024 ** 2;
+import { sha256 } from "@noble/hashes/sha2.js";
+
+// Standard 32-bit ZIP bundler in browser caps raw multi-TIFF bundling at 4 GiB - 1;
+// direct .zip uploads have NO fixed size limit (streamed in resumable 32 MiB chunks).
+const MAX_BROWSER_RAW_TIFF_BUNDLE_BYTES = 4 * 1024 ** 3 - 1;
 const encoder = new TextEncoder();
 const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
   for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ value >>> 1 : value >>> 1;
@@ -10,14 +13,12 @@ export function validatePredictionFiles(files: File[]): "zip" | "tiff" {
   if (!files.length) throw new Error("Choose one ZIP archive or multiple numbered TIFF frames.");
   if (files.some((file) => !file.size)) throw new Error("Empty files cannot be uploaded.");
   if (files.length === 1 && /\.zip$/i.test(files[0].name)) {
-    if (files[0].size > MAX_ARCHIVE_BYTES) throw new Error("The archive must be 2 GB or smaller.");
     return "zip";
   }
   if (!files.every((file) => /\.tiff?$/i.test(file.name))) {
     throw new Error("Choose one ZIP archive or TIFF frames only. Do not mix ZIPs and TIFFs.");
   }
   if (files.length < 2) throw new Error("Select at least two numbered TIFF frames.");
-  if (files.some((file) => file.size > MAX_FRAME_BYTES)) throw new Error("Each TIFF frame must be 50 MB or smaller.");
   if (files.some((file) => !/\d/.test(file.name.replace(/\.tiff?$/i, "")))) {
     throw new Error("Include the frame number in each filename, for example frame_001.tif and frame_005.tif.");
   }
@@ -26,9 +27,11 @@ export function validatePredictionFiles(files: File[]): "zip" | "tiff" {
   if (files.some((file) => /[\\/\x00]/.test(file.name) || encoder.encode(file.name).length > 255)) {
     throw new Error("Frame filenames must be simple names of at most 255 bytes.");
   }
-  // Include ZIP headers, filenames, descriptors and its directory in the limit.
+  // Browser-side raw TIFF bundling uses standard 32-bit ZIP headers; larger sets should be zipped first (unlimited).
   const size = files.reduce((sum, file) => sum + file.size + 92 + encoder.encode(file.name).length * 2, 22);
-  if (size > MAX_ARCHIVE_BYTES || files.length > 65535) throw new Error("The combined TIFF archive must be 2 GB or smaller.");
+  if (size > MAX_BROWSER_RAW_TIFF_BUNDLE_BYTES || files.length > 65535) {
+    throw new Error("For raw TIFF collections above 4 GB, compress them into a .zip archive first and upload the .zip directly (no size limit).");
+  }
   return "tiff";
 }
 
@@ -107,7 +110,9 @@ export async function preparePredictionArchive(
     view.setUint32(16, offset, true);
   }));
   signal?.throwIfAborted();
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(manifest.join("\n"))));
+  // Pure-JS SHA-256 via @noble/hashes works identically over both HTTPS and
+  // plain HTTP NetBird origins (where browsers leave `crypto.subtle` undefined).
+  const digest = sha256(encoder.encode(manifest.join("\n")));
   signal?.throwIfAborted();
   const fingerprint = Array.from(digest.slice(0, 8), (byte) => byte.toString(16).padStart(2, "0")).join("");
   return new File(parts, "ct-frames-" + fingerprint + ".zip", {

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import '../services/locale_provider.dart';
 import '../theme/app_theme.dart';
 
-/// Flat, square status pill matching the BRIN design system.
+/// Rounded pill status badge matching the Deep Navy + Crimson design system.
 class StatusBadge extends StatelessWidget {
   final String label;
+  final String? enLabel;
   final Color color;
   final Color background;
   final IconData? icon;
@@ -11,6 +13,7 @@ class StatusBadge extends StatelessWidget {
   const StatusBadge({
     super.key,
     required this.label,
+    this.enLabel,
     required this.color,
     required this.background,
     this.icon,
@@ -22,22 +25,25 @@ class StatusBadge extends StatelessWidget {
       case 'online':
         return const StatusBadge(
           label: 'ONLINE',
-          color: AppTheme.success,
-          background: AppTheme.successLight,
+          enLabel: 'ONLINE',
+          color: AppColors.statusSuccess,
+          background: AppColors.statusSuccessLight,
           icon: Icons.check_circle,
         );
       case 'trouble':
         return const StatusBadge(
-          label: 'TROUBLE',
-          color: AppTheme.warning,
-          background: AppTheme.warningLight,
+          label: 'LAMBAT',
+          enLabel: 'TROUBLE',
+          color: AppColors.statusWarning,
+          background: AppColors.statusWarningLight,
           icon: Icons.warning_amber_rounded,
         );
       default:
         return const StatusBadge(
           label: 'OFFLINE',
-          color: AppTheme.error,
-          background: AppTheme.errorLight,
+          enLabel: 'OFFLINE',
+          color: AppColors.crimsonAccent,
+          background: AppColors.crimsonSoft,
           icon: Icons.cancel,
         );
     }
@@ -47,39 +53,47 @@ class StatusBadge extends StatelessWidget {
   factory StatusBadge.active(bool isActive) {
     return isActive
         ? const StatusBadge(
-            label: 'ACTIVE',
-            color: AppTheme.success,
-            background: AppTheme.successLight,
+            label: 'AKTIF',
+            enLabel: 'ACTIVE',
+            color: AppColors.statusSuccess,
+            background: AppColors.statusSuccessLight,
           )
         : const StatusBadge(
-            label: 'INACTIVE',
-            color: AppTheme.textMuted,
+            label: 'NONAKTIF',
+            enLabel: 'INACTIVE',
+            color: AppColors.textMuted,
             background: Color(0xFFF1F5F9),
           );
   }
 
-  /// Badge for a user role.
+  /// Badge for a user role (`ADMINISTRATOR` / `PENELITI` / `RESEARCHER`).
   factory StatusBadge.role(String role) {
     return role == 'admin'
         ? const StatusBadge(
-            label: 'ADMIN',
-            color: AppTheme.primary,
-            background: AppTheme.primaryLight,
+            label: 'ADMINISTRATOR',
+            enLabel: 'ADMINISTRATOR',
+            color: AppColors.crimsonAccent,
+            background: AppColors.crimsonSoft,
           )
         : const StatusBadge(
-            label: 'USER',
-            color: AppTheme.accent,
-            background: AppTheme.accentLight,
+            label: 'PENELITI',
+            enLabel: 'RESEARCHER',
+            color: AppColors.navyPrimary,
+            background: AppColors.navySoft,
           );
   }
 
   @override
   Widget build(BuildContext context) {
+    final display = enLabel == null
+        ? label
+        : LocaleProvider.tr(context, id: label, en: enLabel!);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: background,
-        border: Border.all(color: color.withValues(alpha: 0.4)),
+        borderRadius: AppRadius.pillBorder,
+        border: Border.all(color: color.withValues(alpha: 0.35)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -89,12 +103,12 @@ class StatusBadge extends StatelessWidget {
             const SizedBox(width: 4),
           ],
           Text(
-            label,
+            display,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 10,
               fontWeight: FontWeight.w700,
               color: color,
-              letterSpacing: 0.5,
+              letterSpacing: 0.6,
             ),
           ),
         ],

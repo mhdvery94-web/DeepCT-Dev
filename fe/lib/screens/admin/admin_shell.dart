@@ -1,47 +1,55 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../../services/auth_provider.dart';
+import '../../services/locale_provider.dart';
+import '../../theme/app_theme.dart';
 import '../../widgets/app_dialog.dart';
 import '../../widgets/avatar_editor_sheet.dart';
 import '../../widgets/change_password_dialog.dart';
+import '../../widgets/connection_status_dot.dart';
+import '../../widgets/curved_bottom_nav_bar.dart';
+import '../../widgets/loading_overlay.dart';
 import '../../widgets/notification_bell.dart';
+import '../../widgets/privacy_policy_dialog.dart';
 import '../../widgets/user_avatar.dart';
-import '../../theme/app_theme.dart';
+import '../../widgets/animated_app_icon.dart';
 import '../landing/landing_page.dart';
-import '../messages/admin_inbox_screen.dart';
+import '../messages/unified_messages_screen.dart';
+import '../shared/account_settings_screen.dart';
 import 'access_requests_screen.dart';
 import 'activity_logs_screen.dart';
 import 'dashboard_home_screen.dart';
+import 'disk_management_screen.dart';
 import 'model_management_screen.dart';
 import 'news_management_screen.dart';
+import 'queue_monitor_screen.dart';
 import 'user_management_screen.dart';
-import '../assistant/research_assistant_screen.dart';
 
-/// Navigation destinations available to an administrator.
+/// Navigation destinations available to an administrator — 100% aligned with Website.
 enum AdminSection {
-  dashboard('Dashboard', Icons.dashboard_outlined),
-  users('User Management', Icons.people_outline),
-  accessRequests('Access Requests', Icons.how_to_reg_outlined),
-  messages('Messages', Icons.forum_outlined),
-  news('Research News', Icons.article_outlined),
-  models('Model Management', Icons.memory_outlined),
-  activities('Activity Logs', Icons.history),
-  assistant('Asisten riset', Icons.auto_awesome_outlined);
+  dashboard('Dashboard', 'nav.dashboard', Icons.home_outlined),
+  users('Manajemen Pengguna', 'nav.users', Icons.people_outline_rounded),
+  accessRequests('Permintaan Akses', 'nav.accessRequests', Icons.how_to_reg_outlined),
+  messages('Pesan', 'nav.messages', Icons.forum_outlined),
+  news('Berita Riset', 'nav.news', Icons.article_outlined),
+  models('Manajemen Model', 'nav.models', Icons.memory_outlined),
+  storage('Manajemen Disk', 'nav.storage', Icons.storage_rounded),
+  queue('Monitor Antrean', 'nav.queue', Icons.queue_play_next_rounded),
+  account('Pengaturan Akun', 'nav.account', Icons.manage_accounts_outlined),
+  activities('Log Aktivitas', 'nav.activity', Icons.history_rounded);
 
-  const AdminSection(this.label, this.icon);
+  const AdminSection(this.label, this.i18nKey, this.icon);
 
   final String label;
+  final String i18nKey;
   final IconData icon;
+
+  String localizedLabel(BuildContext context) =>
+      LocaleProvider.of(context, i18nKey, fallback: label);
 }
 
 /// One step along the section list, clamped at both ends.
-///
-/// Clamped rather than wrapped: a swipe from the last entry landing on the
-/// Dashboard reads as losing your place, not as moving.
-///
-/// Kept beside its own enum rather than made generic over both: a generic
-/// version would take a list and an index and read worse than the two
-/// three-line functions it replaced.
 AdminSection nextAdminSection(AdminSection from, int step) {
   final index = AdminSection.values.indexOf(from) + step;
 
@@ -50,10 +58,8 @@ AdminSection nextAdminSection(AdminSection from, int step) {
   return AdminSection.values[index];
 }
 
-/// Admin dashboard shell: persistent sidebar on desktop, drawer on mobile.
-///
-/// Replaces the previous placeholder screen and hosts the three FASE 2
-/// management screens.
+/// Admin dashboard shell: deep-navy persistent sidebar on desktop, curved
+/// bottom navigation bar + drawer on mobile.
 class AdminShell extends StatefulWidget {
   const AdminShell({super.key});
 
@@ -62,31 +68,28 @@ class AdminShell extends StatefulWidget {
 }
 
 class _AdminShellState extends State<AdminShell> {
-  AdminSection _section = AdminSection.dashboard;
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
-  /// Below this width the sidebar collapses into a drawer.
+  AdminSection _section = AdminSection.dashboard;
+  bool _loggingOut = false;
+
   static const double _mobileBreakpoint = 1000;
 
-  /// Conversations waiting on a reply, shown beside the Messages entry.
-  ///
-  /// Comes from the bell's poll rather than a request of our own:
-  /// `/notifications/unread-count` returns both counts precisely so the two
-  /// badges cost one call between them.
   int _unreadConversations = 0;
 
-  final GlobalKey<NotificationBellState> _bell =
-      GlobalKey<NotificationBellState>();
+  final NotificationBellController _bellController = NotificationBellController();
+
+  @override
+  void dispose() {
+    _bellController.dispose();
+    super.dispose();
+  }
 
   void _goTo(AdminSection section) {
     setState(() => _section = section);
-
-    // Navigating away from a screen that may have read something is the
-    // cheapest moment to re-check the counts.
-    _bell.currentState?.refresh();
+    _bellController.triggerRefresh();
   }
 
-  /// Where a tapped notification goes. The link vocabulary is the server's;
-  /// the mapping to sections is ours.
   void _openLink(String link) {
     if (link.startsWith('messages')) {
       setState(() => _section = AdminSection.messages);
@@ -94,13 +97,20 @@ class _AdminShellState extends State<AdminShell> {
       setState(() => _section = AdminSection.accessRequests);
     } else if (link.startsWith('models')) {
       setState(() => _section = AdminSection.models);
+    } else if (link.startsWith('storage')) {
+      setState(() => _section = AdminSection.storage);
+    } else if (link.startsWith('queue')) {
+      setState(() => _section = AdminSection.queue);
+    } else if (link.startsWith('users')) {
+      setState(() => _section = AdminSection.users);
     } else if (link.startsWith('dashboard')) {
       setState(() => _section = AdminSection.dashboard);
     }
   }
 
-  Widget _buildBell() => NotificationBell(
-    key: _bell,
+  Widget _buildBell(String slot) => NotificationBell(
+    key: ValueKey('admin-bell-$slot'),
+    controller: _bellController,
     onCounts: (_, messages) {
       if (mounted && messages != _unreadConversations) {
         setState(() => _unreadConversations = messages);
@@ -109,38 +119,195 @@ class _AdminShellState extends State<AdminShell> {
     onOpenLink: _openLink,
   );
 
-  Widget _buildBody() {
+  int get _mobileTabIndex {
+    switch (_section) {
+      case AdminSection.dashboard:
+        return 0;
+      case AdminSection.users:
+        return 1;
+      case AdminSection.models:
+        return 2;
+      case AdminSection.activities:
+        return 3;
+      case AdminSection.accessRequests:
+      case AdminSection.messages:
+      case AdminSection.news:
+      case AdminSection.storage:
+      case AdminSection.queue:
+      case AdminSection.account:
+        return -1;
+    }
+  }
+
+  void _onMobileTabTap(int index) {
+    switch (index) {
+      case 0:
+        _goTo(AdminSection.dashboard);
+      case 1:
+        _goTo(AdminSection.users);
+      case 2:
+        _goTo(AdminSection.models);
+      case 3:
+        _goTo(AdminSection.activities);
+    }
+  }
+
+  Future<void> _openAdminQuickSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        final isId = LocaleProvider.isIndonesian(sheetCtx);
+        final maxH = MediaQuery.sizeOf(sheetCtx).height * 0.82;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxH),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isId ? 'Aksi Cepat Administrator' : 'Admin Quick Actions',
+                    style: Theme.of(sheetCtx).textTheme.headlineSmall,
+                  ),
+                  const SizedBox(height: 12),
+                _AdminSheetTile(
+                  icon: Icons.person_add_alt_1_rounded,
+                  title: LocaleProvider.of(sheetCtx, 'nav.users'),
+                  subtitle: isId
+                      ? 'Buat akun baru, aktif/nonaktif, atau reset sandi'
+                      : 'Create accounts, toggle status, or reset password',
+                  highlighted: true,
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    _goTo(AdminSection.users);
+                  },
+                ),
+                const SizedBox(height: 8),
+                _AdminSheetTile(
+                  icon: Icons.how_to_reg_outlined,
+                  title: LocaleProvider.of(sheetCtx, 'nav.accessRequests'),
+                  subtitle: isId
+                      ? 'Setujui atau tinjau pendaftaran akun baru'
+                      : 'Approve or review new access requests',
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    _goTo(AdminSection.accessRequests);
+                  },
+                ),
+                const SizedBox(height: 8),
+                _AdminSheetTile(
+                  icon: Icons.forum_outlined,
+                  title: LocaleProvider.of(sheetCtx, 'nav.messages'),
+                  subtitle: _unreadConversations > 0
+                      ? (isId
+                            ? '$_unreadConversations percakapan belum dibaca'
+                            : '$_unreadConversations unread conversations')
+                      : (isId
+                            ? 'Pesan antar akun & dukungan IT'
+                            : 'Direct messages & IT support'),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    _goTo(AdminSection.messages);
+                  },
+                ),
+                const SizedBox(height: 8),
+                _AdminSheetTile(
+                  icon: Icons.article_outlined,
+                  title: LocaleProvider.of(sheetCtx, 'nav.news'),
+                  subtitle: isId ? 'Publikasi BRIN' : 'BRIN Publications',
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    _goTo(AdminSection.news);
+                  },
+                ),
+                const SizedBox(height: 8),
+                _AdminSheetTile(
+                  icon: Icons.storage_rounded,
+                  title: LocaleProvider.of(sheetCtx, 'nav.storage'),
+                  subtitle: LocaleProvider.of(sheetCtx, 'disk.free'),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    _goTo(AdminSection.storage);
+                  },
+                ),
+                const SizedBox(height: 8),
+                _AdminSheetTile(
+                  icon: Icons.queue_play_next_rounded,
+                  title: LocaleProvider.of(sheetCtx, 'nav.queue'),
+                  subtitle: LocaleProvider.of(sheetCtx, 'queue.running'),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    _goTo(AdminSection.queue);
+                  },
+                ),
+                const SizedBox(height: 8),
+                  _AdminSheetTile(
+                    icon: Icons.manage_accounts_outlined,
+                    title: LocaleProvider.of(sheetCtx, 'nav.account'),
+                    subtitle: LocaleProvider.of(sheetCtx, 'common.language'),
+                    onTap: () {
+                      Navigator.pop(sheetCtx);
+                      _goTo(AdminSection.account);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildBody({required bool isWide}) {
     switch (_section) {
       case AdminSection.dashboard:
         return DashboardHomeScreen(
-          onViewAllActivities: () =>
-              setState(() => _section = AdminSection.activities),
+          key: const ValueKey('admin-dashboard'),
+          showMobileHeaderBar: !isWide,
+          onOpenDrawer: isWide
+              ? null
+              : () => _scaffoldKey.currentState?.openDrawer(),
+          notificationBell: isWide ? null : _buildBell('dashboard'),
+          onChangePhoto: _changePhoto,
+          onNavigate: _goTo,
+          unreadConversations: _unreadConversations,
+          onViewAllActivities: () => _goTo(AdminSection.activities),
         );
       case AdminSection.users:
-        return const UserManagementScreen();
+        return const UserManagementScreen(key: ValueKey('admin-users'));
       case AdminSection.accessRequests:
-        return const AccessRequestsScreen();
+        return const AccessRequestsScreen(key: ValueKey('admin-requests'));
       case AdminSection.messages:
-        return AdminInboxScreen(
+        return UnifiedMessagesScreen(
+          key: const ValueKey('admin-messages'),
+          isAdmin: true,
           onUnreadChanged: (unread) {
             if (mounted) setState(() => _unreadConversations = unread);
           },
         );
       case AdminSection.news:
-        return const NewsManagementScreen();
+        return const NewsManagementScreen(key: ValueKey('admin-news'));
       case AdminSection.models:
-        return const ModelManagementScreen();
+        return const ModelManagementScreen(key: ValueKey('admin-models'));
+      case AdminSection.storage:
+        return const DiskManagementScreen(key: ValueKey('admin-storage'));
+      case AdminSection.queue:
+        return const QueueMonitorScreen(key: ValueKey('admin-queue'));
+      case AdminSection.account:
+        return AccountSettingsScreen(
+          key: const ValueKey('admin-account'),
+          onLogout: _confirmLogout,
+        );
       case AdminSection.activities:
-        return const ActivityLogsScreen();
-      case AdminSection.assistant:
-        return const ResearchAssistantScreen();
+        return const ActivityLogsScreen(key: ValueKey('admin-logs'));
     }
   }
 
-  /// Change the signed-in account's own photo.
-  ///
-  /// The provider is updated straight from the response rather than refetching
-  /// `/user`, so the sidebar shows the new picture immediately.
   Future<void> _changePhoto() async {
     final auth = context.read<AuthProvider>();
     final user = auth.user;
@@ -166,58 +333,77 @@ class _AdminShellState extends State<AdminShell> {
 
   Future<void> _confirmLogout() async {
     final authProvider = context.read<AuthProvider>();
+    final isId = LocaleProvider.isIndonesian(context, listen: false);
 
     final confirmed = await showAppAlertDialog<bool>(
       context: context,
-      title: 'Sign out',
-      content: const Text('Are you sure you want to end this session?'),
+      title: LocaleProvider.of(context, 'nav.logout', listen: false),
+      content: Text(
+        isId
+            ? 'Apakah Anda yakin ingin mengakhiri sesi Administrator saat ini?'
+            : 'Are you sure you want to end your Administrator session?',
+      ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('CANCEL'),
+          child: Text(
+            LocaleProvider.of(context, 'common.cancel', listen: false),
+          ),
         ),
         ElevatedButton(
           onPressed: () => Navigator.pop(context, true),
-          child: const Text('SIGN OUT'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.crimsonAccent,
+          ),
+          child: Text(
+            LocaleProvider.of(context, 'nav.logout', listen: false),
+          ),
         ),
       ],
     );
 
     if (confirmed != true) return;
 
-    await authProvider.logout();
-
-    if (!mounted) return;
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (_) => const LandingPage()),
-      (route) => false,
-    );
+    setState(() => _loggingOut = true);
+    try {
+      await authProvider.logout();
+    } finally {
+      if (mounted) {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (_) => const LandingPage()),
+          (route) => false,
+        );
+      }
+    }
   }
 
   Widget _buildSidebar({required bool isDrawer}) {
     final user = context.watch<AuthProvider>().user;
 
     return Container(
-      width: 260,
-      color: AppTheme.surface,
+      width: 272,
+      color: AppColors.navyPrimary,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Brand block
           Container(
-            height: 88,
+            height: 92,
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 20),
-            decoration: const BoxDecoration(
-              border: Border(bottom: BorderSide(color: AppTheme.border)),
+            decoration: BoxDecoration(
+              color: AppColors.navySurface.withValues(alpha: 0.65),
+              border: Border(
+                bottom: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+              ),
             ),
             child: Row(
               children: [
-                Image.asset(
-                  'assets/branding/brin_logo.png',
-                  width: 36,
-                  height: 36,
+                const AnimatedAppIcon(
+                  size: 36,
+                  showOrbitalRing: false,
+                  animate: false,
+                  darkBackground: true,
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -226,13 +412,28 @@ class _AdminShellState extends State<AdminShell> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Text(
-                        'BRIN',
-                        style: Theme.of(context).textTheme.headlineSmall,
+                        'DeepCT-AI',
+                        style: AppTextStyles.urbanist(
+                          fontSize: 17.5,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                          letterSpacing: 0.6,
+                        ),
                       ),
-                      Text(
-                        'Neutron CT Platform',
-                        style: Theme.of(context).textTheme.labelSmall,
-                        overflow: TextOverflow.ellipsis,
+                      const SizedBox(height: 2),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: const BoxDecoration(
+                          color: AppColors.crimsonAccent,
+                          borderRadius: AppRadius.pillBorder,
+                        ),
+                        child: Text(
+                          'ADMINISTRATOR',
+                          style: AppTextStyles.roleBadge(),
+                        ),
                       ),
                     ],
                   ),
@@ -241,64 +442,108 @@ class _AdminShellState extends State<AdminShell> {
             ),
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
             child: Text(
-              'ADMINISTRATION',
-              style: Theme.of(context).textTheme.labelMedium,
+              LocaleProvider.of(context, 'nav.adminSection').toUpperCase(),
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: Colors.white.withValues(alpha: 0.45),
+                letterSpacing: 1.1,
+              ),
             ),
           ),
 
-          for (final section in AdminSection.values)
-            _NavItem(
-              section: section,
-              selected: _section == section,
-              badge: section == AdminSection.messages
-                  ? _unreadConversations
-                  : 0,
-              onTap: () {
-                _goTo(section);
-                if (isDrawer) Navigator.pop(context);
-              },
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.zero,
+              children: [
+                for (final section in AdminSection.values)
+                  _AdminNavItem(
+                    section: section,
+                    selected: _section == section,
+                    badge: section == AdminSection.messages
+                        ? _unreadConversations
+                        : 0,
+                    onTap: () {
+                      _goTo(section);
+                      if (isDrawer) Navigator.pop(context);
+                    },
+                  ),
+              ],
             ),
+          ),
 
-          const Spacer(),
-          const Divider(height: 1),
+          Divider(height: 1, color: Colors.white.withValues(alpha: 0.1)),
 
-          // Signed-in user + logout
           Padding(
             padding: const EdgeInsets.all(16),
-            child: Row(
+            child: Column(
               children: [
-                AvatarButton(user: user, onTap: _changePhoto),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        user?.name ?? 'admin',
-                        style: Theme.of(context).textTheme.labelLarge,
-                        overflow: TextOverflow.ellipsis,
+                Row(
+                  children: [
+                    AvatarButton(user: user, onTap: _changePhoto),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            user?.name ?? 'Administrator',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            user?.email ?? '',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.white.withValues(alpha: 0.65),
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
                       ),
-                      Text(
-                        user?.email ?? '',
-                        style: Theme.of(context).textTheme.labelSmall,
-                        overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    IconButton(
+                      tooltip: LocaleProvider.of(context, 'nav.privacy'),
+                      color: Colors.white70,
+                      onPressed: () {
+                        if (isDrawer) Navigator.pop(context);
+                        showPrivacyPolicyDialog(context);
+                      },
+                      icon: const Icon(Icons.privacy_tip_outlined, size: 19),
+                    ),
+                    IconButton(
+                      tooltip: LocaleProvider.of(
+                        context,
+                        'common.changePassword',
                       ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Change password',
-                  onPressed: _changePassword,
-                  icon: const Icon(Icons.lock_outline, size: 18),
-                ),
-                IconButton(
-                  tooltip: 'Sign out',
-                  onPressed: _confirmLogout,
-                  icon: const Icon(Icons.logout, size: 18),
+                      color: Colors.white70,
+                      onPressed: () {
+                        if (isDrawer) Navigator.pop(context);
+                        _changePassword();
+                      },
+                      icon: const Icon(Icons.lock_outline_rounded, size: 19),
+                    ),
+                    IconButton(
+                      tooltip: LocaleProvider.of(context, 'nav.logout'),
+                      color: const Color(0xFFFCA5A5),
+                      onPressed: _loggingOut ? null : _confirmLogout,
+                      icon: const Icon(Icons.logout_rounded, size: 19),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -311,134 +556,193 @@ class _AdminShellState extends State<AdminShell> {
   @override
   Widget build(BuildContext context) {
     final isWide = MediaQuery.of(context).size.width >= _mobileBreakpoint;
+    final disableAnim = MediaQuery.disableAnimationsOf(context);
+    final showMobileAppBar = !isWide && _section != AdminSection.dashboard;
 
     return PopScope(
-      // Always false: both branches handle the gesture themselves.
-      // Leaving it true on the Dashboard restores the bug this is
-      // fixing — a mis-swipe dropping someone onto the landing page
-      // with no warning at all.
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-    
-        // From anywhere else, back means home — one step, the way
-        // Android has always behaved.
+
         if (_section != AdminSection.dashboard) {
           setState(() => _section = AdminSection.dashboard);
           return;
         }
-    
-        // From home it means leaving, and leaving is worth asking
-        // about. The same dialog the Sign out button opens, so the
-        // two cannot drift apart.
+
         _confirmLogout();
       },
-      child: Scaffold(
-      backgroundColor: AppTheme.background,
-      // On narrow screens the sidebar becomes a drawer reachable from the AppBar.
-      drawer: isWide
-          ? null
-          : Drawer(
-              shape: const RoundedRectangleBorder(
-                borderRadius: BorderRadius.zero,
-              ),
-              child: _buildSidebar(isDrawer: true),
-            ),
-      appBar: isWide
-          ? null
-          : AppBar(
-              title: Text(_section.label),
-              backgroundColor: AppTheme.surface,
-              shape: const Border(bottom: BorderSide(color: AppTheme.border)),
-              actions: [_buildBell(), const SizedBox(width: 4)],
-            ),
-      // Wide layouts have no AppBar, so nothing reserves room for the system
-      // status bar and the sidebar would run underneath it on a tablet. On
-      // desktop and web the inset is zero and this changes nothing.
-      body: SelectionArea(
-        // Same reasoning as user_shell.dart: GestureDetector, not PageView.
-        child: GestureDetector(
-          onHorizontalDragEnd: (details) {
-            final velocity = details.primaryVelocity ?? 0;
-      
-            // Below this it was a tap that wandered, not a swipe.
-            if (velocity.abs() < 200) return;
-      
-            // Dragging leftwards moves forward through the list.
-            final next = nextAdminSection(_section, velocity < 0 ? 1 : -1);
-            if (next != _section) setState(() => _section = next);
-          },
-        child: SafeArea(
-          bottom: false,
-          child: Row(
-            children: [
-              if (isWide) ...[
-                _buildSidebar(isDrawer: false),
-                const VerticalDivider(width: 1),
-              ],
-              Expanded(
-                child: Column(
+      child: LoadingOverlay(
+        visible: _loggingOut,
+        title: LocaleProvider.tr(
+          context,
+          id: 'Mengeluarkan sesi Anda',
+          en: 'Signing out',
+        ),
+        subtitle: LocaleProvider.tr(
+          context,
+          id: 'Menutup sesi dengan aman…',
+          en: 'Closing session securely…',
+        ),
+        child: Scaffold(
+          key: _scaffoldKey,
+          backgroundColor: AppColors.canvasLight,
+          drawer: isWide
+              ? null
+              : Drawer(
+                  backgroundColor: AppColors.navyPrimary,
+                  shape: const RoundedRectangleBorder(
+                    borderRadius: BorderRadius.zero,
+                  ),
+                  child: SafeArea(child: _buildSidebar(isDrawer: true)),
+                ),
+          appBar: showMobileAppBar
+              ? AppBar(
+                  backgroundColor: AppColors.navyPrimary,
+                  foregroundColor: Colors.white,
+                  title: Text(_section.localizedLabel(context)),
+                  actions: [
+                    const Center(child: ConnectionStatusDot(darkBackground: true)),
+                    const SizedBox(width: 2),
+                    const Center(child: LanguageToggleChip(darkBackground: true)),
+                    const SizedBox(width: 4),
+                    _buildBell('appbar'),
+                    const SizedBox(width: 4),
+                  ],
+                )
+              : null,
+          bottomNavigationBar: isWide
+              ? null
+              : CurvedBottomNavBar(
+                  items: [
+                    CurvedNavItem(
+                      label: LocaleProvider.of(context, 'nav.home'),
+                      icon: Icons.home_outlined,
+                      activeIcon: Icons.home_rounded,
+                    ),
+                    CurvedNavItem(
+                      label: LocaleProvider.tr(
+                        context,
+                        id: 'Pengguna',
+                        en: 'Users',
+                      ),
+                      icon: Icons.people_outline_rounded,
+                      activeIcon: Icons.people_rounded,
+                    ),
+                    CurvedNavItem(
+                      label: LocaleProvider.tr(
+                        context,
+                        id: 'Model',
+                        en: 'Models',
+                      ),
+                      icon: Icons.memory_outlined,
+                      activeIcon: Icons.memory_rounded,
+                    ),
+                    CurvedNavItem(
+                      label: LocaleProvider.tr(
+                        context,
+                        id: 'Log',
+                        en: 'Logs',
+                      ),
+                      icon: Icons.history_outlined,
+                      activeIcon: Icons.history_rounded,
+                    ),
+                  ],
+                  selectedIndex: _mobileTabIndex,
+                  onItemSelected: _onMobileTabTap,
+                  onCenterFabTap: _openAdminQuickSheet,
+                  fabTooltip: LocaleProvider.tr(
+                    context,
+                    id: 'Aksi Cepat Admin',
+                    en: 'Admin Quick Actions',
+                  ),
+                ),
+          body: SelectionArea(
+            child: GestureDetector(
+              onHorizontalDragEnd: (details) {
+                final velocity = details.primaryVelocity ?? 0;
+                if (velocity.abs() < 650) return;
+
+                final next = nextAdminSection(_section, velocity < 0 ? 1 : -1);
+                if (next != _section) setState(() => _section = next);
+              },
+              child: SafeArea(
+                top: isWide,
+                bottom: false,
+                child: Row(
                   children: [
-                    if (isWide)
-                      Container(
-                        height: 88,
-                        padding: const EdgeInsets.symmetric(horizontal: 32),
-                        decoration: const BoxDecoration(
-                          color: AppTheme.surface,
-                          border: Border(
-                            bottom: BorderSide(color: AppTheme.border),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisAlignment: MainAxisAlignment.center,
+                    if (isWide) _buildSidebar(isDrawer: false),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          if (isWide)
+                            Container(
+                              height: 76,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 28,
+                              ),
+                              decoration: const BoxDecoration(
+                                color: AppColors.surfaceCard,
+                                border: Border(
+                                  bottom: BorderSide(
+                                    color: AppColors.borderSubtle,
+                                  ),
+                                ),
+                              ),
+                              child: Row(
                                 children: [
-                                  Text(
-                                    _section.label,
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.headlineLarge,
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Text(
+                                          _section.localizedLabel(context),
+                                          style: Theme.of(
+                                            context,
+                                          ).textTheme.headlineMedium,
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'Administrator console',
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.bodySmall,
-                                  ),
+                                  const ConnectionStatusDot(darkBackground: false),
+                                  const SizedBox(width: 6),
+                                  const LanguageToggleChip(),
+                                  const SizedBox(width: 8),
+                                  _buildBell('wide'),
                                 ],
                               ),
                             ),
-                            _buildBell(),
-                          ],
-                        ),
+                          Expanded(
+                            child: AnimatedSwitcher(
+                              duration: disableAnim
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 200),
+                              child: _buildBody(isWide: isWide),
+                            ),
+                          ),
+                        ],
                       ),
-                    Expanded(child: _buildBody()),
+                    ),
                   ],
                 ),
               ),
-            ],
+            ),
           ),
         ),
-        ),
-      ),
       ),
     );
   }
 }
 
-class _NavItem extends StatelessWidget {
+class _AdminNavItem extends StatelessWidget {
   final AdminSection section;
   final bool selected;
   final VoidCallback onTap;
-
-  /// Shown as a count when above zero; hidden otherwise.
   final int badge;
 
-  const _NavItem({
+  const _AdminNavItem({
     required this.section,
     required this.selected,
     required this.onTap,
@@ -447,51 +751,150 @@ class _NavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+      child: InkWell(
+        borderRadius: AppRadius.inputBorder,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.navySurface : Colors.transparent,
+            borderRadius: AppRadius.inputBorder,
+            border: Border.all(
+              color: selected
+                  ? AppColors.crimsonAccent.withValues(alpha: 0.6)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                section.icon,
+                size: 19,
+                color: selected
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.68),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  section.localizedLabel(context),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected
+                        ? Colors.white
+                        : Colors.white.withValues(alpha: 0.78),
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (badge > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  decoration: const BoxDecoration(
+                    color: AppColors.crimsonAccent,
+                    borderRadius: AppRadius.pillBorder,
+                  ),
+                  child: Text(
+                    badge > 99 ? '99+' : '$badge',
+                    style: AppTextStyles.tabular(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AdminSheetTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool highlighted;
+  final VoidCallback onTap;
+
+  const _AdminSheetTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    this.highlighted = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     return InkWell(
+      borderRadius: AppRadius.inputBorder,
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: selected ? AppTheme.primaryLight : Colors.transparent,
-          border: Border(
-            left: BorderSide(
-              color: selected ? AppTheme.primary : Colors.transparent,
-              width: 3,
-            ),
+          color: highlighted ? AppColors.navyPrimary : AppColors.canvasLight,
+          borderRadius: AppRadius.inputBorder,
+          border: Border.all(
+            color: highlighted
+                ? AppColors.navyPrimary
+                : AppColors.borderSubtle,
           ),
         ),
         child: Row(
           children: [
-            Icon(
-              section.icon,
-              size: 18,
-              color: selected ? AppTheme.primary : AppTheme.textMuted,
+            Container(
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: highlighted
+                    ? AppColors.crimsonAccent
+                    : AppColors.navySoft,
+                borderRadius: AppRadius.inputBorder,
+              ),
+              child: Icon(
+                icon,
+                size: 20,
+                color: highlighted ? Colors.white : AppColors.navyPrimary,
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: Text(
-                section.label,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected ? AppTheme.primary : AppTheme.textPrimary,
-                ),
-                overflow: TextOverflow.ellipsis,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: highlighted
+                          ? Colors.white
+                          : AppColors.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: highlighted
+                          ? Colors.white.withValues(alpha: 0.78)
+                          : AppColors.textMuted,
+                    ),
+                  ),
+                ],
               ),
             ),
-            if (badge > 0)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                color: AppTheme.primary,
-                child: Text(
-                  badge > 99 ? '99+' : '$badge',
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: highlighted ? Colors.white70 : AppColors.textMuted,
+            ),
           ],
         ),
       ),

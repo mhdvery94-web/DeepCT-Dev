@@ -54,7 +54,7 @@ class PasswordResetRequestController extends Controller
             ]);
             return [$conversation, $message];
         });
-        Notifier::messageFromGuest($conversation, $message);
+        Notifier::passwordResetRequested($user, $conversation, $message);
 
         return response()->json([
             'success' => true,

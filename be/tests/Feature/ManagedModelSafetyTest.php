@@ -2,12 +2,10 @@
 
 namespace Tests\Feature;
 
-use App\Models\AiRequest;
 use App\Models\AnalysisRecord;
 use App\Models\Model;
 use App\Models\ModelUpload;
 use App\Models\User;
-use App\Services\AiContext;
 use App\Services\ModelAdmission;
 use App\Services\ModelCatalogSync;
 use App\Services\ModelUploads;
@@ -53,12 +51,7 @@ class ManagedModelSafetyTest extends TestCase
         $this->assertSame(str_repeat('a', 64), $snapshot['sha256']);
         $model->update(['name' => 'Edited']);
         $this->model(['version' => '2.0.0', 'slug' => 'fixture-v2-0-0']);
-        $request = new AiRequest(['user_id' => $user->id, 'requested_analysis_record_id' => $record->id]);
-        $expectedModel = $snapshot;
-        $actualModel = app(AiContext::class)->sources($request)[0]['model'];
-        ksort($expectedModel);
-        ksort($actualModel);
-        $this->assertSame($expectedModel, $actualModel);
+        $this->assertSame($snapshot, $record->fresh()->model_snapshot);
         $this->assertStringNotContainsString('https', json_encode($snapshot));
     }
 
@@ -77,11 +70,7 @@ class ManagedModelSafetyTest extends TestCase
     {
         $user = User::factory()->create();
         $record = $this->record($user, $this->model(), 'completed');
-        $request = new AiRequest(['user_id' => $user->id, 'requested_analysis_record_id' => $record->id]);
-        $source = app(AiContext::class)->sources($request)[0]['model'];
-        $this->assertSame('historical_model_snapshot_unavailable', $source['provenance']);
-        $this->assertArrayNotHasKey('version', $source);
-        $this->assertArrayNotHasKey('sha256', $source);
+        $this->assertNull($record->fresh()->model_snapshot);
     }
 
     public function test_catalog_sync_preserves_tuple_rows_and_edited_display_metadata(): void

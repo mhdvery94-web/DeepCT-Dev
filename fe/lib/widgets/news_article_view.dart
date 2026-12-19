@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/news_post.dart';
+import '../services/locale_provider.dart';
 import '../theme/app_theme.dart';
 import 'app_dialog.dart';
 import 'authed_image.dart';
@@ -71,7 +72,11 @@ class NewsArticleView extends StatelessWidget {
               Flexible(
                 child: Text(
                   post.publishedAt == null
-                      ? 'NEWS'
+                      ? LocaleProvider.trFallbackEn(
+                          context,
+                          id: 'BERITA',
+                          en: 'NEWS',
+                        )
                       : formatNewsDate(post.publishedAt!).toUpperCase(),
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: AppTheme.textMuted,
@@ -117,17 +122,28 @@ class NewsArticleView extends StatelessWidget {
 
           if (post.imagePath != null) ...[
             const SizedBox(height: 22),
-            SizedBox(
-              height: imageHeight,
-              width: double.infinity,
-              child: ColoredBox(
-                // The same dark panel the placeholder uses, so a portrait
-                // image letterboxes onto it instead of onto white.
-                color: AppTheme.textPrimary,
-                child: AuthedImage(
-                  path: post.imagePath,
-                  fit: BoxFit.contain,
-                  placeholder: const NewsPhotoFrame(),
+            Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: imageHeight),
+                child: Container(
+                  decoration: const BoxDecoration(
+                    borderRadius: AppRadius.inputBorder,
+                    color: AppColors.canvasLight,
+                  ),
+                  foregroundDecoration: BoxDecoration(
+                    borderRadius: AppRadius.inputBorder,
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: AuthedImage(
+                    path: post.imagePath,
+                    fit: BoxFit.contain,
+                    placeholder: SizedBox(
+                      height: 180,
+                      width: double.infinity,
+                      child: const NewsPhotoFrame(),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -162,7 +178,13 @@ class NewsArticleView extends StatelessWidget {
               // throws instead of closing — which is what "the close button
               // does nothing" was.
               onPressed: () => Navigator.of(context).pop(),
-              child: const Text('CLOSE'),
+              child: Text(
+                LocaleProvider.trFallbackEn(
+                  context,
+                  id: 'TUTUP',
+                  en: 'CLOSE',
+                ),
+              ),
             ),
           ),
         ],

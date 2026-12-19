@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 
 /**
@@ -147,37 +148,107 @@ class StorageGuard
      *
      * @return array<string, mixed>
      */
-    public function report(): array
+    private const REPORT_CACHE_KEY = 'storage_guard:report:v1';
+    private const REPORT_CACHE_TTL_SECONDS = 45;
+
+    public function forgetCache(): void
     {
-        $free = $this->freeBytes();
-        $total = $this->totalBytes();
+        Cache::forget(self::REPORT_CACHE_KEY);
+        Cache::forget(self::REPORT_CACHE_KEY . ':detailed');
+    }
 
-        $predictions = $this->bytesUnder('predictions');
-        $evidence = $this->bytesUnder('prediction-evidence');
-        $temp = $this->bytesUnder('temp');
+    public function report(bool $fresh = false): array
+    {
+        if ($fresh) {
+            $this->forgetCache();
+        }
 
-        return [
-            'mounted' => $this->isMounted(),
-            'sentinel_enforced' => (bool) config('storage_guard.require_sentinel'),
+        return Cache::remember(self::REPORT_CACHE_KEY, self::REPORT_CACHE_TTL_SECONDS, function () {
+            $free = $this->freeBytes();
+            $total = $this->totalBytes();
 
-            'free_bytes' => $free,
-            'total_bytes' => $total,
-            'used_bytes' => $free !== null && $total !== null ? $total - $free : null,
-            'free_human' => $free === null ? null : $this->human($free),
-            'total_human' => $total === null ? null : $this->human($total),
+            $predictions = $this->bytesUnder('predictions');
+            $evidence = $this->bytesUnder('prediction-evidence');
+            $temp = $this->bytesUnder('temp');
 
-            'minimum_free_bytes' => (int) config('storage_guard.minimum_free_bytes'),
-            'headroom_multiplier' => (float) config('storage_guard.headroom_multiplier'),
+            return [
+                'mounted' => $this->isMounted(),
+                'sentinel_enforced' => (bool) config('storage_guard.require_sentinel'),
 
-            'breakdown' => [
-                // Reclaimed by `predictions:cleanup` 24 hours after each job.
-                'predictions' => $predictions,
-                // Kept for good, and small on purpose: a few hundred kilobytes
-                // per run.
-                'evidence' => $evidence,
-                'temporary' => $temp,
-            ],
-        ];
+                'free_bytes' => $free,
+                'total_bytes' => $total,
+                'used_bytes' => $free !== null && $total !== null ? $total - $free : null,
+                'free_human' => $free === null ? null : $this->human($free),
+                'total_human' => $total === null ? null : $this->human($total),
+
+                'minimum_free_bytes' => (int) config('storage_guard.minimum_free_bytes'),
+                'headroom_multiplier' => (float) config('storage_guard.headroom_multiplier'),
+
+                'breakdown' => [
+                    'predictions' => $predictions,
+                    'evidence' => $evidence,
+                    'temporary' => $temp,
+                ],
+            ];
+        });
+    }
+
+    /**
+     * Single-pass breakdown + per-job prediction folder sizes (avoids double recursive stat walk).
+     *
+     * @return array{report: array<string, mixed>, prediction_sizes: array<string, int>}
+     */
+    public function reportWithPredictionSizes(bool $fresh = false): array
+    {
+        $cacheKey = self::REPORT_CACHE_KEY . ':detailed';
+        if ($fresh) {
+            Cache::forget($cacheKey);
+            $this->forgetCache();
+        }
+
+        return Cache::remember($cacheKey, self::REPORT_CACHE_TTL_SECONDS, function () {
+            $free = $this->freeBytes();
+            $total = $this->totalBytes();
+
+            $predictionsTotal = 0;
+            $predictionSizes = [];
+            foreach (Storage::allFiles('predictions') as $file) {
+                $size = Storage::size($file);
+                $predictionsTotal += $size;
+                $parts = explode('/', $file);
+                if (count($parts) >= 3) {
+                    $dirKey = "{$parts[0]}/{$parts[1]}/{$parts[2]}";
+                    $predictionSizes[$dirKey] = ($predictionSizes[$dirKey] ?? 0) + $size;
+                }
+            }
+
+            $evidence = $this->bytesUnder('prediction-evidence');
+            $temp = $this->bytesUnder('temp');
+
+            $report = [
+                'mounted' => $this->isMounted(),
+                'sentinel_enforced' => (bool) config('storage_guard.require_sentinel'),
+                'free_bytes' => $free,
+                'total_bytes' => $total,
+                'used_bytes' => $free !== null && $total !== null ? $total - $free : null,
+                'free_human' => $free === null ? null : $this->human($free),
+                'total_human' => $total === null ? null : $this->human($total),
+                'minimum_free_bytes' => (int) config('storage_guard.minimum_free_bytes'),
+                'headroom_multiplier' => (float) config('storage_guard.headroom_multiplier'),
+                'breakdown' => [
+                    'predictions' => $predictionsTotal,
+                    'evidence' => $evidence,
+                    'temporary' => $temp,
+                ],
+            ];
+
+            Cache::put(self::REPORT_CACHE_KEY, $report, self::REPORT_CACHE_TTL_SECONDS);
+
+            return [
+                'report' => $report,
+                'prediction_sizes' => $predictionSizes,
+            ];
+        });
     }
 
     public function human(int $bytes): string

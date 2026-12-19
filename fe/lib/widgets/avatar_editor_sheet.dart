@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../services/api_client.dart';
 import '../services/avatar_service.dart';
+import '../services/locale_provider.dart';
 import '../theme/app_theme.dart';
 import '../utils/file_extension.dart';
 import 'user_avatar.dart';
@@ -83,7 +84,11 @@ class _AvatarEditorSheetState extends State<_AvatarEditorSheet> {
     if (!mounted) return;
 
     if (!hasExtension(file!.name, _allowed)) {
-      setState(() => _error = 'Choose a JPEG, PNG or WebP image.');
+      setState(
+        () => _error = LocaleProvider.isIndonesian(context, listen: false)
+            ? 'Pilih gambar berformat JPEG, PNG, atau WebP.'
+            : 'Choose a JPEG, PNG or WebP image.',
+      );
       return;
     }
 
@@ -152,6 +157,7 @@ class _AvatarEditorSheetState extends State<_AvatarEditorSheet> {
   @override
   Widget build(BuildContext context) {
     final hasNew = _bytes != null;
+    final isId = LocaleProvider.isIndonesian(context);
 
     return Padding(
       padding: EdgeInsets.only(
@@ -165,7 +171,9 @@ class _AvatarEditorSheetState extends State<_AvatarEditorSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            _isSelf ? 'Your photo' : 'Photo for ${widget.name}',
+            _isSelf
+                ? (isId ? 'Foto Profil Anda' : 'Your Photo')
+                : (isId ? 'Foto untuk ${widget.name}' : 'Photo for ${widget.name}'),
             style: Theme.of(context).textTheme.headlineSmall,
           ),
           const SizedBox(height: 16),
@@ -177,11 +185,21 @@ class _AvatarEditorSheetState extends State<_AvatarEditorSheet> {
                 height: 84,
                 child: hasNew
                     ? Container(
-                        decoration: BoxDecoration(
-                          border: Border.all(color: AppTheme.border),
+                        decoration: const BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: AppColors.canvasLight,
                         ),
-                        clipBehavior: Clip.hardEdge,
-                        child: Image.memory(_bytes!, fit: BoxFit.cover),
+                        foregroundDecoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: AppColors.borderStrong,
+                            width: 1.6,
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: SizedBox.expand(
+                          child: Image.memory(_bytes!, fit: BoxFit.cover),
+                        ),
                       )
                     : UserAvatar(
                         avatarPath: widget.currentPath,
@@ -197,7 +215,11 @@ class _AvatarEditorSheetState extends State<_AvatarEditorSheet> {
                     OutlinedButton.icon(
                       onPressed: _busy ? null : _pick,
                       icon: const Icon(Icons.image_outlined, size: 16),
-                      label: Text(hasNew ? 'CHOOSE ANOTHER' : 'CHOOSE PHOTO'),
+                      label: Text(
+                        hasNew
+                            ? (isId ? 'Pilih Lainnya' : 'Choose Another')
+                            : (isId ? 'Pilih Foto' : 'Choose Photo'),
+                      ),
                     ),
                     if (hasNew)
                       Padding(
@@ -214,7 +236,7 @@ class _AvatarEditorSheetState extends State<_AvatarEditorSheet> {
                         style: TextButton.styleFrom(
                           foregroundColor: AppTheme.error,
                         ),
-                        child: const Text('REMOVE PHOTO'),
+                        child: Text(isId ? 'Hapus Foto' : 'Remove Photo'),
                       ),
                   ],
                 ),
@@ -224,8 +246,9 @@ class _AvatarEditorSheetState extends State<_AvatarEditorSheet> {
 
           const SizedBox(height: 12),
           Text(
-            'JPEG, PNG or WebP, up to 2 MB. Without a photo the account shows '
-            'its initials.',
+            isId
+                ? 'Format JPEG, PNG, atau WebP (maks. 2 MB).'
+                : 'JPEG, PNG or WebP, up to 2 MB.',
             style: Theme.of(context).textTheme.labelSmall,
           ),
 
@@ -235,6 +258,7 @@ class _AvatarEditorSheetState extends State<_AvatarEditorSheet> {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: AppTheme.errorLight,
+                borderRadius: AppRadius.inputBorder,
                 border: Border.all(color: AppTheme.error),
               ),
               child: Text(
@@ -249,7 +273,7 @@ class _AvatarEditorSheetState extends State<_AvatarEditorSheet> {
             children: [
               TextButton(
                 onPressed: () => Navigator.pop(context),
-                child: const Text('CANCEL'),
+                child: Text(LocaleProvider.of(context, 'common.cancel')),
               ),
               const Spacer(),
               ElevatedButton(
@@ -263,7 +287,7 @@ class _AvatarEditorSheetState extends State<_AvatarEditorSheet> {
                           color: Colors.white,
                         ),
                       )
-                    : const Text('SAVE'),
+                    : Text(LocaleProvider.of(context, 'common.save')),
               ),
             ],
           ),

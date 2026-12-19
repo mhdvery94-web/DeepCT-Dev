@@ -95,29 +95,6 @@ async function prefix(client) {
   check(asset.status() === 200 && (await asset.body()).subarray(1, 4).toString() === 'PNG', 'Next static asset loads alongside prefixed API');
 }
 
-async function history(client, role, widths = [1366, 768, 390]) {
-  for (const width of widths) {
-    await client.page.setViewportSize({ width, height: 900 });
-    await client.page.goto(`${origin}/workspace/assistant`);
-    await client.page.getByText('Riwayat pribadi akun Anda').waitFor({ state: width <= 900 ? 'attached' : 'visible' });
-    if (width <= 900) await client.page.getByRole('button', { name: 'Riwayat percakapan', exact: true }).click();
-    await client.page.getByRole('button', { name: `Task 6 ${role} history`, exact: true }).click();
-    await client.page.locator('.assistant-message').last().waitFor();
-    await client.page.locator('.assistant-older').scrollIntoViewIfNeeded();
-    const message = client.page.locator('.assistant-message').first();
-    const label = await message.locator('button').getAttribute('aria-label');
-    const before = await message.boundingBox();
-    await client.page.getByRole('button', { name: 'Pesan lebih lama', exact: true }).click();
-    await client.page.waitForFunction(() => document.querySelectorAll('.assistant-message').length === 40);
-    const anchored = client.page.locator('.assistant-message').filter({ has: client.page.getByRole('button', { name: label, exact: true }) });
-    const after = await anchored.boundingBox();
-    check(Math.abs(after.y - before.y) <= 2, `${role} older history preserves viewport anchor at ${width}px`);
-    check(await client.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${role} no document horizontal overflow at ${width}px`);
-    await mkdir(path.join(runtime, 'output/playwright'), { recursive: true });
-    await client.page.screenshot({ path: path.join(runtime, `output/playwright/${role}-${width}.png`) });
-  }
-}
-
 async function uploads(admin, user) {
   const bytes = await readFile(path.join(runtime, 'models/task6-ct/1.0.0/model.h5'));
   const original = JSON.parse(await readFile(path.join(runtime, 'models/task6-ct/1.0.0/manifest.json'), 'utf8'));
@@ -220,87 +197,34 @@ async function uploads(admin, user) {
   } finally { await unlink(path.join(runtime, 'worker-unavailable')); }
 }
 
-async function chatAndCt(user, admin) {
-  const conversation = (await (await bff(user, '/ai/conversations', 'POST', { title: 'Task 6 real queued chat' })).json()).data;
-  check((await bff(admin, `/ai/conversations/${conversation.id}`)).status() === 404, 'admin cannot read researcher private assistant conversation');
-  await user.page.setViewportSize({ width: 390, height: 900 });
-  await user.page.goto(`${origin}/workspace/assistant?analysis_record_id=${seed.record}`);
-  await user.page.getByRole('button', { name: 'Riwayat percakapan', exact: true }).click();
-  await user.page.getByRole('button', { name: 'Task 6 real queued chat', exact: true }).first().click();
-  await user.page.getByLabel('Pesan', { exact: true }).fill('Explain the owned synthetic CT result');
-  const admission = user.page.waitForResponse(response => response.url().endsWith(`/ai/conversations/${conversation.id}/messages`) && response.request().method() === 'POST');
-  await user.page.getByRole('button', { name: 'Kirim', exact: true }).click();
-  const admitted = await admission;
-  check(JSON.parse(admitted.request().postData()).analysis_record_id === seed.record,
-    'actual mobile composer sends owned selected CT context');
-  check(admitted.status() === 202, 'real assistant message admission queues generation');
-  const request = (await admitted.json()).data.request;
-  const llm = execute('docker', [...consoleArgs, 'queue:work', 'llm', '--queue=llm', '--stop-when-empty', '--sleep=1', '--tries=1']);
-  await waitFor(async () => (await (await bff(user, `/ai/requests/${request.id}`)).json()).data,
-    value => value.status === 'processing', 'real LLM worker processing');
-  check((await bff(user, '/predictions')).status() === 200, 'CT/history API responds during real LLM queue processing');
+async function ctFlow(user) {
   const ctArchive = await readFile(path.join(runtime, 'frames.zip'));
   const upload = await user.context.request.post(`${origin}/api/backend/predictions`, {
     headers: { origin, accept: 'application/json' }, multipart: {
       model_id: String(seed.model), file: { name: 'frames.zip', mimeType: 'application/zip', buffer: ctArchive },
     },
   });
-  check(upload.status() === 201, 'real CT archive intake succeeds alongside LLM');
+  check(upload.status() === 201, 'real CT archive intake succeeds');
   const prediction = (await upload.json()).data;
   check(prediction.status === 'uploaded', 'real CT intake preserves explicit start');
   check((await bff(user, `/predictions/${prediction.id}/start`, 'POST', {})).status() === 200, 'real CT start queues isolated worker');
-  const ct = execute('docker', [...consoleArgs, 'queue:work', 'database', '--queue=task6-ct', '--stop-when-empty', '--sleep=1', '--tries=1']);
-  await Promise.all([llm, ct]);
-  const reply = (await (await bff(user, `/ai/requests/${request.id}`)).json()).data;
-  check(reply.status === 'completed' && reply.assistant_message.content.startsWith('Synthetic provider reply'), 'real LLM job completes through synthetic HTTP provider');
-  check(reply.sources[0].id === seed.record && reply.sources[0].type === 'analysis_record', 'real job preserves owned trusted evidence separately');
+  await execute('docker', [...consoleArgs, 'queue:work', 'database', '--queue=task6-ct', '--stop-when-empty', '--sleep=1', '--tries=1']);
   const completed = (await (await bff(user, `/predictions/${prediction.id}`)).json()).data;
-  check(completed.status === 'completed', 'real CT job completes via CPU model boundary');
-  await user.page.setViewportSize({ width: 390, height: 900 });
-  await user.page.goto(`${origin}/workspace/assistant`);
-  await user.page.getByRole('button', { name: 'Riwayat percakapan', exact: true }).click();
-  await user.page.getByRole('button', { name: 'Task 6 real queued chat', exact: true }).first().click();
-  await user.page.getByText(reply.assistant_message.content, { exact: true }).waitFor();
-  check(true, 'actual mobile web history displays persisted reply');
-  await user.page.getByText('Sumber dan metrik tepercaya', { exact: true }).click();
-  check(await user.page.getByText(`Prediksi #${seed.record} · completed`, { exact: true }).isVisible(), 'actual mobile web exposes trusted CT evidence');
-  await writeFile(path.join(runtime, 'provider-unavailable'), 'fixture outage');
-  try {
-    const offlineChat = (await (await bff(user, '/ai/conversations', 'POST', { title: 'Task 6 offline provider' })).json()).data;
-    const offlineRequest = (await (await bff(user, `/ai/conversations/${offlineChat.id}/messages`, 'POST', {
-      content: 'Synthetic unavailable provider', idempotency_key: `offline-${Date.now()}`,
-    })).json()).data.request;
-    await execute('docker', [...consoleArgs, 'queue:work', 'llm', '--queue=llm', '--stop-when-empty', '--sleep=1', '--tries=1']);
-    const failed = (await (await bff(user, `/ai/requests/${offlineRequest.id}`)).json()).data;
-    check(failed.status === 'failed' && failed.error_code === 'provider_unavailable' && !failed.assistant_message,
-      'real queued job records unavailable provider without fabricated reply');
-    check((await bff(user, '/predictions')).status() === 200, 'CT API remains available during provider outage');
-  } finally { await unlink(path.join(runtime, 'provider-unavailable')); }
-  const cancelledChat = (await (await bff(user, '/ai/conversations', 'POST', {})).json()).data;
-  const cancellable = (await (await bff(user, `/ai/conversations/${cancelledChat.id}/messages`, 'POST', {
-    content: 'Synthetic cancellation', idempotency_key: `cancel-${Date.now()}`,
-  })).json()).data.request;
-  const cancelled = await bff(user, `/ai/requests/${cancellable.id}/cancel`, 'POST', {});
-  check(cancelled.status() === 200 && (await cancelled.json()).data.status === 'cancelled', 'real queued chat cancellation persists');
+  check(completed.status === 'completed', 'real CT job completes via model boundary');
   execFileSync('docker', [...seedArgs, 'revoke-user']);
-  try { check((await bff(user, '/ai/conversations')).status() === 403, 'revoked researcher account loses chat/history access immediately'); }
+  try { check((await bff(user, '/predictions')).status() === 403, 'revoked researcher account loses prediction access immediately'); }
   finally { execFileSync('docker', [...seedArgs, 'restore-user']); }
 }
 
 try {
   const user = await login('user');
   if (mode === 'prefix' || mode === 'all') await prefix(user);
-  if (mode === 'history' || mode === 'all') {
-    await history(user, 'user');
-    const admin = await login('admin');
-    await history(admin, 'admin');
-  }
   if (mode === 'flows' || mode === 'all') {
     const admin = await login('admin');
     await uploads(admin, user);
-    await chatAndCt(user, admin);
+    await ctFlow(user);
   }
-  console.log(`Acceptance: ${assertions} assertions passed (${mode}); real local HTTP; model/provider boundaries synthetic.`);
+  console.log(`Acceptance: ${assertions} assertions passed (${mode}); real local HTTP; model boundary synthetic.`);
 } finally {
   for (const context of contexts) await context.close();
   await browser.close();

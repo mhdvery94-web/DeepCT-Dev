@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 
 export const CHUNK_BYTES = 4 * 1024 ** 2;
-export const MAX_MODEL_BYTES = 10 * 1024 ** 3;
+export const MAX_MODEL_BYTES = Number.MAX_SAFE_INTEGER;
 export type ModelManifest = { schema_version: number; model_id: string; version: string; name: string; description: string;
   framework: string; adapter: string; weight_file: string; sha256: string; size_bytes: number;
   input: {width: number; height: number; dtype: string; time_scalar: number} };
@@ -11,7 +11,7 @@ export type ModelControl = (path: string, method?: string, data?: Record<string,
 
 export async function validateModelFile(file: File) {
   if (!/\.(h5|keras)$/i.test(file.name)) throw new Error('Pilih bobot .h5 atau .keras.');
-  if (!file.size || file.size > MAX_MODEL_BYTES) throw new Error('Ukuran model harus 1 byte–10 GiB.');
+  if (!file.size) throw new Error('Ukuran model tidak boleh kosong.');
   const signature = new Uint8Array(await file.slice(0, 8).arrayBuffer());
   const valid = /\.h5$/i.test(file.name)
     ? [137, 72, 68, 70, 13, 10, 26, 10].every((n, i) => signature[i] === n)
@@ -32,9 +32,25 @@ export async function hashModelFile(file: File, progress: (value: number) => voi
   } finally { hash.destroy(); }
 }
 
+function isTrustedPrivateHttpHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host === '::1') return true;
+  const parts = host.split('.').map(Number);
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  return (
+    a === 127 ||
+    a === 10 ||
+    (a === 100 && b >= 64 && b <= 127) || // NetBird / CGNAT mesh (100.64.0.0/10)
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
 function secureUploadUrl(value: string) {
   const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error('HTTPS upload URL required.');
+  const protocolOk = url.protocol === 'https:' || (url.protocol === 'http:' && isTrustedPrivateHttpHost(url.hostname));
+  if (!protocolOk || url.username || url.password || url.hash) throw new Error('HTTPS upload URL required.');
   return url.href;
 }
 

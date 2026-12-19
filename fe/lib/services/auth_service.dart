@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import '../config/api_config.dart';
 import '../models/user_model.dart';
+import 'connection_monitor.dart';
 import 'secure_store.dart';
 
 class AuthService {
@@ -28,16 +29,19 @@ class AuthService {
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
-          final token = await getToken();
-          if (token != null) {
-            options.headers['Authorization'] = 'Bearer $token';
+          if (options.path != ApiConfig.login) {
+            final token = await getToken();
+            if (token != null) {
+              options.headers['Authorization'] = 'Bearer $token';
+            }
           }
           return handler.next(options);
         },
         onError: (error, handler) {
           if (error.response?.statusCode == 401) {
-            // Unauthorized - clear token
-            logout();
+            // Clear local credentials without calling POST /logout recursively
+            // (a 401 on /logout would re-enter onError in an infinite loop).
+            clearLocalSession();
           }
           return handler.next(error);
         },
@@ -52,6 +56,7 @@ class AuthService {
         ApiConfig.login,
         data: {'email': email, 'password': password},
       );
+      ConnectionMonitor.instance.reportConnected();
 
       if (response.data['success'] == true) {
         final token = response.data['data']['token'];
@@ -75,8 +80,22 @@ class AuthService {
         };
       }
     } on DioException catch (e) {
+      if (e.response != null) {
+        ConnectionMonitor.instance.reportConnected();
+      } else if (e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.receiveTimeout ||
+          e.type == DioExceptionType.sendTimeout ||
+          e.type == DioExceptionType.connectionError) {
+        ConnectionMonitor.instance.reportDisconnected();
+      }
       return {'success': false, 'message': _handleError(e)};
     }
+  }
+
+  /// Clear cached credentials locally without making any network request.
+  Future<void> clearLocalSession() async {
+    await SecureStore.delete(_tokenKey);
+    await SecureStore.delete(_userKey);
   }
 
   /// Logout user
@@ -84,23 +103,35 @@ class AuthService {
     try {
       final token = await getToken();
       if (token != null) {
-        await _dio.post(ApiConfig.logout);
+        await _dio.post(
+          ApiConfig.logout,
+          options: Options(
+            sendTimeout: const Duration(seconds: 5),
+            receiveTimeout: const Duration(seconds: 5),
+          ),
+        );
       }
     } catch (e) {
       // Ignore error, just clear local data
     } finally {
-      await SecureStore.delete(_tokenKey);
-      await SecureStore.delete(_userKey);
+      await clearLocalSession();
     }
   }
 
   /// Get current user from API
-  Future<UserModel?> getCurrentUser() async {
+  Future<UserModel?> getCurrentUser({Duration? timeout}) async {
     try {
-      final response = await _dio.get(ApiConfig.user);
+      final response = await _dio.get(
+        ApiConfig.user,
+        options: timeout != null
+            ? Options(sendTimeout: timeout, receiveTimeout: timeout)
+            : null,
+      );
 
-      if (response.data['success'] == true) {
-        return UserModel.fromJson(response.data['data']);
+      if (response.data is Map && response.data['success'] == true) {
+        return UserModel.fromJson(
+          Map<String, dynamic>.from(response.data['data'] as Map),
+        );
       }
       return null;
     } catch (e) {
@@ -122,12 +153,13 @@ class AuthService {
   /// Handle Dio errors
   String _handleError(DioException error) {
     if (error.type == DioExceptionType.connectionTimeout ||
-        error.type == DioExceptionType.receiveTimeout) {
-      return 'Connection timeout. Please check your internet connection.';
+        error.type == DioExceptionType.receiveTimeout ||
+        error.type == DioExceptionType.sendTimeout) {
+      return 'Koneksi ke server habis waktu (timeout). Pastikan jaringan internet & VPN NetBird aktif lalu coba lagi.';
     }
 
     if (error.type == DioExceptionType.connectionError) {
-      return 'Cannot connect to server. Please check your internet connection.';
+      return 'Koneksi ke server terputus. Pastikan jaringan internet & VPN NetBird aktif lalu coba lagi.';
     }
 
     if (error.response != null) {
@@ -157,6 +189,10 @@ class AuthService {
         return data is Map && data['message'] != null
             ? data['message'].toString()
             : 'This account is already signed in on another device.';
+      }
+
+      if (statusCode == 502 || statusCode == 503 || statusCode == 504) {
+        return 'Server sedang tidak dapat dijangkau (HTTP $statusCode). Coba beberapa saat lagi.';
       }
 
       if (statusCode == 500) {

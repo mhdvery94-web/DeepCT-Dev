@@ -23,6 +23,7 @@ class _FakePredictionService extends PredictionService {
     int page = 1,
     int perPage = 15,
     String? status,
+    String? search,
   }) async => PaginatedResult<Prediction>(
     items: items,
     pagination: Pagination(
@@ -144,6 +145,32 @@ void main() {
         reason: 'starting a job twice would put two workers on one folder',
       );
     }
+    await tutup(tester);
+  });
+
+  testWidgets('a processing job displays determinate progress bar and timers', (
+    tester,
+  ) async {
+    final processing = Prediction.fromJson({
+      'id': 42,
+      'job_id': 'job-42',
+      'status': 'processing',
+      'input_files_count': 50,
+      'output_files_count': 12,
+      'expected_output_files_count': 49,
+      'processing_time_seconds': 24,
+      'created_at': '2026-12-18T06:00:00Z',
+      'model': {'id': 1, 'name': 'Ginet TCD', 'version': 'v1.0'},
+    });
+    final service = _FakePredictionService([processing]);
+
+    await pump(tester, service);
+
+    expect(find.byKey(const Key('prediction-progress-42')), findsOneWidget);
+    expect(find.textContaining('12 / 49 frame'), findsOneWidget);
+    expect(find.text('24%'), findsOneWidget);
+    expect(find.textContaining('Berjalan:'), findsOneWidget);
+    expect(find.textContaining('Estimasi sisa:'), findsOneWidget);
     await tutup(tester);
   });
 }

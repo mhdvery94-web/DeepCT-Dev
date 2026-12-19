@@ -1,0 +1,5 @@
+# DeepCT AI — Keep NVIDIA GPUs and Intel Thunderbolt 3/4 PCIe bridges awake (power/control=on)
+# Prevents PCIe link downgrade (Gen3 -> Gen1) and runtime suspend Xid 79 drops.
+ACTION=="add|bind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="add|bind", SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{device}=="0x15ef", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="add|bind", SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{device}=="0xa76e", TEST=="power/control", ATTR{power/control}="on"

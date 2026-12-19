@@ -3,8 +3,6 @@
 // Generates owned synthetic records only in the explicitly isolated database.
 $app = require __DIR__.'/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-use App\Models\AiConversation;
-use App\Models\AiMessage;
 use App\Models\AnalysisRecord;
 use App\Models\Model;
 use App\Models\NewsPost;
@@ -38,13 +36,6 @@ foreach (['admin' => 'admin', 'user' => 'user', 'other' => 'user'] as $name => $
         'name' => 'Task 6 '.$name, 'password' => $password, 'role' => $role,
         'is_active' => true, 'must_change_password' => false,
     ]);
-    $chat = AiConversation::firstOrCreate(['user_id' => $users[$name]->id, 'title' => 'Task 6 '.$name.' history']);
-    if (!$chat->messages()->exists()) {
-        for ($i = 1; $i <= 45; $i++) {
-            AiMessage::create(['ai_conversation_id' => $chat->id, 'role' => $i % 2 ? 'user' : 'assistant',
-                'content' => "Synthetic message $i. ".str_repeat('Owned CT research history, no patient data. ', 6)]);
-        }
-    }
 }
 $model = Model::firstOrCreate(['slug' => 'task6-ct'], [
     'name' => 'Task 6 CPU inference fixture', 'version' => '1.0.0',

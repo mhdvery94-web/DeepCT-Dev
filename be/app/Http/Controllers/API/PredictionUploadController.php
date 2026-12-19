@@ -40,33 +40,34 @@ use Illuminate\Support\Str;
  */
 class PredictionUploadController extends Controller
 {
-    /** Preferred chunk size, subject to what PHP will actually accept. */
-    private const PREFERRED_CHUNK_SIZE = 4 * 1024 * 1024;
+    /** Preferred chunk size (32 MiB for self-hosted / Cloudflare Free 100 MB cap), subject to php.ini. */
+    private const PREFERRED_CHUNK_SIZE = 32 * 1024 * 1024;
 
     /** Floor, so a badly configured server still makes progress. */
     private const MIN_CHUNK_SIZE = 256 * 1024;
 
-    /** Hard ceiling on a single upload. */
-    private const MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
+    /**
+     * Hard ceiling on a single prediction upload (null = unlimited; dynamically
+     * bounded by StorageGuard against actual free disk space).
+     */
+    private const MAX_TOTAL_BYTES = null;
 
     public function __construct(private readonly PredictionIntake $intake) {}
 
     /** POST /api/predictions/uploads */
     public function start(Request $request)
     {
+        $totalSizeRules = ['required', 'integer', 'min:1'];
+        if ($request->input('purpose') === 'news_video') {
+            $totalSizeRules[] = 'max:' . NewsPost::MAX_VIDEO_BYTES;
+        } elseif (self::MAX_TOTAL_BYTES !== null) {
+            $totalSizeRules[] = 'max:' . self::MAX_TOTAL_BYTES;
+        }
+
         $validated = $request->validate([
             'purpose' => 'nullable|in:prediction,news_video',
             'model_id' => 'required_unless:purpose,news_video|exclude_if:purpose,news_video|exists:models,id',
-            'total_size' => [
-                'required',
-                'integer',
-                'min:1',
-                // Refused before a single byte travels, rather than after
-                // fifty megabytes do.
-                'max:' . ($request->input('purpose') === 'news_video'
-                    ? NewsPost::MAX_VIDEO_BYTES
-                    : self::MAX_TOTAL_BYTES),
-            ],
+            'total_size' => $totalSizeRules,
             'filename' => 'nullable|string|max:255',
             // News video only.
             'news_post_id' => 'required_if:purpose,news_video|nullable|exists:news_posts,id',
@@ -103,6 +104,7 @@ class PredictionUploadController extends Controller
         $refusal = app(StorageGuard::class)->refusalFor((int) $validated['total_size']);
 
         if ($refusal !== null) {
+            \App\Services\Notifier::storageFull($refusal);
             // 507, not 400: nothing is wrong with the request. The server has
             // nowhere to put it, and a client should not retry with a smaller
             // file and expect a different answer.
@@ -166,62 +168,111 @@ class PredictionUploadController extends Controller
             'chunk' => 'required|file',
         ]);
 
-        $userId = $request->user()->id;
-        $meta = $this->readMeta($userId, $uploadId);
-        $offset = (int) $request->input('offset');
+        $incoming = $request->file('chunk');
+        $incomingPath = $incoming ? $incoming->getRealPath() : false;
 
-        // Idempotent retry: the client is re-sending a chunk we already have.
-        if ($offset < $meta['received']) {
+        try {
+            $userId = $request->user()->id;
+            $meta = $this->readMeta($userId, $uploadId);
+            $offset = (int) $request->input('offset');
+
+            // Idempotent retry: the client is re-sending a chunk we already have.
+            if ($offset < $meta['received']) {
+                return response()->json([
+                    'success' => true,
+                    'message' => 'Chunk already received.',
+                    'data' => ['received' => $meta['received'], 'total_size' => $meta['total_size']],
+                ]);
+            }
+
+            if ($offset !== $meta['received']) {
+                return $this->error(
+                    "Out-of-order chunk: expected offset {$meta['received']}, got {$offset}.",
+                    409
+                );
+            }
+
+            $size = $incoming->getSize() ?? 0;
+
+            if ($meta['received'] + $size > $meta['total_size']) {
+                return $this->error('This chunk would exceed the declared total size.', 422);
+            }
+
+            $absolutePath = Storage::path($this->partPath($userId, $uploadId));
+            $handle = fopen($absolutePath, 'ab');
+
+            if ($handle === false) {
+                return $this->error('Could not open the upload for writing.', 500);
+            }
+
+            if (!flock($handle, LOCK_EX)) {
+                fclose($handle);
+                return $this->error('Could not acquire upload lock. Retry shortly.', 409);
+            }
+
+            // Re-read authoritative metadata under lock so concurrent chunk retries
+            // cannot double-append bytes.
+            $meta = $this->readMeta($userId, $uploadId);
+            if ($offset < $meta['received']) {
+                flock($handle, LOCK_UN);
+                fclose($handle);
+                return response()->json([
+                    'success' => true,
+                    'message' => 'Chunk already received.',
+                    'data' => ['received' => $meta['received'], 'total_size' => $meta['total_size']],
+                ]);
+            }
+            if ($offset !== $meta['received']) {
+                flock($handle, LOCK_UN);
+                fclose($handle);
+                return $this->error(
+                    "Out-of-order chunk: expected offset {$meta['received']}, got {$offset}.",
+                    409
+                );
+            }
+
+            // Stream the chunk in rather than reading it whole into memory.
+            $source = fopen($incomingPath, 'rb');
+            if ($source === false) {
+                flock($handle, LOCK_UN);
+                fclose($handle);
+                return $this->error('Could not read the uploaded chunk.', 500);
+            }
+
+            try {
+                stream_copy_to_stream($source, $handle);
+                fflush($handle);
+            } finally {
+                fclose($source);
+                flock($handle, LOCK_UN);
+                fclose($handle);
+            }
+
+            $meta['received'] += $size;
+            $this->writeMeta($userId, $uploadId, $meta);
+
             return response()->json([
                 'success' => true,
-                'message' => 'Chunk already received.',
-                'data' => ['received' => $meta['received'], 'total_size' => $meta['total_size']],
+                'data' => [
+                    'received' => $meta['received'],
+                    'total_size' => $meta['total_size'],
+                    'complete' => $meta['received'] >= $meta['total_size'],
+                ],
             ]);
+        } finally {
+            // Under long-lived Laravel Octane/RoadRunner workers, Symfony/PSR-7
+            // multipart temp files (/tmp/symfony*) are not removed automatically
+            // at request end — unlink explicitly so 32 MiB chunks never leak disk.
+            if (is_string($incomingPath) && $incomingPath !== '' && is_file($incomingPath)) {
+                @unlink($incomingPath);
+            }
         }
-
-        if ($offset !== $meta['received']) {
-            return $this->error(
-                "Out-of-order chunk: expected offset {$meta['received']}, got {$offset}.",
-                409
-            );
-        }
-
-        $incoming = $request->file('chunk');
-        $size = $incoming->getSize() ?? 0;
-
-        if ($meta['received'] + $size > $meta['total_size']) {
-            return $this->error('This chunk would exceed the declared total size.', 422);
-        }
-
-        $absolutePath = Storage::path($this->partPath($userId, $uploadId));
-        $handle = fopen($absolutePath, 'ab');
-
-        if ($handle === false) {
-            return $this->error('Could not open the upload for writing.', 500);
-        }
-
-        // Stream the chunk in rather than reading it whole into memory.
-        $source = fopen($incoming->getRealPath(), 'rb');
-        stream_copy_to_stream($source, $handle);
-        fclose($source);
-        fclose($handle);
-
-        $meta['received'] += $size;
-        $this->writeMeta($userId, $uploadId, $meta);
-
-        return response()->json([
-            'success' => true,
-            'data' => [
-                'received' => $meta['received'],
-                'total_size' => $meta['total_size'],
-                'complete' => $meta['received'] >= $meta['total_size'],
-            ],
-        ]);
     }
 
     /** POST /api/predictions/uploads/{uploadId}/finalize */
     public function finalize(Request $request, string $uploadId)
     {
+        @set_time_limit(0);
         $userId = $request->user()->id;
         $meta = $this->readMeta($userId, $uploadId);
 

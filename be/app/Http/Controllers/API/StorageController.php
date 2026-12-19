@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
+use App\Services\Notifier;
 use App\Services\StorageGuard;
 use App\Models\AnalysisRecord;
 use App\Models\UserActivity;
@@ -21,8 +22,11 @@ use Illuminate\Support\Facades\Storage;
  */
 class StorageController extends Controller
 {
-    public function show(StorageGuard $guard)
+    public function show(Request $request, StorageGuard $guard)
     {
+        $detailed = $guard->reportWithPredictionSizes($request->boolean('fresh'));
+        $sizes = $detailed['prediction_sizes'];
+
         $candidates = AnalysisRecord::with('user:id,name')
             ->whereIn('status', ['completed', 'failed'])
             ->whereNull('files_deleted_at')->orderBy('created_at')->limit(100)->get()
@@ -31,12 +35,12 @@ class StorageController extends Controller
                 'id' => $record->id, 'job_id' => $record->job_id,
                 'file_name' => $record->file_name, 'owner' => $record->user?->name,
                 'status' => $record->status, 'expires_at' => $record->expires_at?->toIso8601String(),
-                'bytes' => $guard->bytesUnder($record->storageDirectory()),
+                'bytes' => (int) ($sizes[$record->storageDirectory()] ?? 0),
             ])->values();
 
         return response()->json([
             'success' => true,
-            'data' => $guard->report() + ['cleanup_candidates' => $candidates],
+            'data' => $detailed['report'] + ['cleanup_candidates' => $candidates],
         ]);
     }
 
@@ -45,12 +49,14 @@ class StorageController extends Controller
     {
         abort_unless($guard->isMounted(), 409, 'Application storage is not mounted.');
         $predictionStatus = Artisan::call('predictions:cleanup');
+        $guard->forgetCache();
+        \Illuminate\Support\Facades\Cache::forget('storage_guard:report:v1:detailed');
         $this->record($request, ['mode' => 'retention', 'prediction_status' => $predictionStatus]);
 
         return response()->json([
             'success' => $predictionStatus === 0,
             'message' => $predictionStatus === 0 ? 'Expired application files cleaned.' : 'Cleanup was incomplete. Refresh storage and check the application log.',
-            'data' => $guard->report(),
+            'data' => $guard->report(true),
         ], $predictionStatus === 0 ? 200 : 500);
     }
 
@@ -58,19 +64,33 @@ class StorageController extends Controller
     public function cleanupPrediction(Request $request, StorageGuard $guard, $id)
     {
         abort_unless($guard->isMounted(), 409, 'Application storage is not mounted.');
-        return DB::transaction(function () use ($request, $guard, $id) {
+
+        // Lock row inside DB transaction only to validate and determine target directory;
+        // perform disk I/O outside transaction so DB row locks aren't held during recursive delete.
+        [$record, $directory, $alreadyDeleted] = DB::transaction(function () use ($id) {
             $record = AnalysisRecord::lockForUpdate()->findOrFail($id);
             abort_unless(in_array($record->status, ['completed', 'failed'], true), 409, 'Active or unstarted predictions cannot be cleaned.');
             $directory = $this->safeDirectory($record);
             abort_if($directory === null, 409, 'Invalid application storage directory.');
-            $bytes = $record->files_deleted_at === null ? $guard->bytesUnder($directory) : 0;
-            if ($record->files_deleted_at === null) {
-                abort_unless(Storage::deleteDirectory($directory), 500, 'Unable to remove application files.');
-                $record->update(['files_deleted_at' => now()]);
-            }
-            $this->record($request, ['prediction_id' => $record->id, 'freed_bytes' => $bytes]);
-            return response()->json(['success' => true, 'message' => 'Prediction files removed. Research history and evidence are preserved.', 'data' => ['freed_bytes' => $bytes]]);
+            return [$record, $directory, $record->files_deleted_at !== null];
         });
+
+        $bytes = $alreadyDeleted ? 0 : $guard->bytesUnder($directory);
+        if (!$alreadyDeleted) {
+            abort_unless(Storage::deleteDirectory($directory), 500, 'Unable to remove application files.');
+            $record->update(['files_deleted_at' => now()]);
+            Notifier::predictionFilesCleaned($record);
+        }
+
+        $guard->forgetCache();
+        \Illuminate\Support\Facades\Cache::forget('storage_guard:report:v1:detailed');
+        $this->record($request, ['prediction_id' => $record->id, 'freed_bytes' => $bytes]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Prediction files removed. Research history and evidence are preserved.',
+            'data' => ['freed_bytes' => $bytes],
+        ]);
     }
 
     private function safeDirectory(AnalysisRecord $record): ?string

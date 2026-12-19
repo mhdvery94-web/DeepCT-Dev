@@ -1,12 +1,22 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../models/app_notification.dart';
 import '../services/api_client.dart';
+import '../services/auth_provider.dart';
+import '../services/locale_provider.dart';
 import '../services/notification_service.dart';
+import '../services/reverb_client.dart';
 import '../theme/app_theme.dart';
 import 'app_dialog.dart';
+
+/// Shared trigger controller so shells can refresh any mounted [NotificationBell]
+/// without reusing a single `GlobalKey` across `AnimatedSwitcher` transitions.
+class NotificationBellController extends ChangeNotifier {
+  void triggerRefresh() => notifyListeners();
+}
 
 /// The bell, with its unread badge and the panel behind it.
 ///
@@ -23,7 +33,15 @@ class NotificationBell extends StatefulWidget {
   /// means; this widget only carries it.
   final void Function(String link)? onOpenLink;
 
-  const NotificationBell({super.key, this.onCounts, this.onOpenLink});
+  /// Optional controller to force refreshes across multiple mounted bells.
+  final NotificationBellController? controller;
+
+  const NotificationBell({
+    super.key,
+    this.onCounts,
+    this.onOpenLink,
+    this.controller,
+  });
 
   /// Replaces the poll. Tests only — production leaves it null.
   ///
@@ -36,31 +54,121 @@ class NotificationBell extends StatefulWidget {
   State<NotificationBell> createState() => NotificationBellState();
 }
 
-class NotificationBellState extends State<NotificationBell> {
+class NotificationBellState extends State<NotificationBell>
+    with WidgetsBindingObserver {
   final NotificationService _service = NotificationService();
 
   int _unread = 0;
   Timer? _poll;
+  bool _inFlight = false;
+  bool _paused = false;
+  VoidCallback? _unsubNotif;
+  VoidCallback? _unsubCounts;
 
-  /// Slow enough to be invisible on the server, fast enough that an answer to
-  /// a message shows up while you are still wondering about it.
-  static const Duration _interval = Duration(seconds: 45);
+  static const Duration _connectedInterval = Duration(seconds: 60);
+  static const Duration _fallbackInterval = Duration(seconds: 30);
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.controller?.addListener(_onControllerRefresh);
+    ReverbClient.instance.stateNotifier.addListener(_onRealtimeStateChanged);
     refresh();
-    _poll = Timer.periodic(_interval, (_) => refresh());
+    _restartPollTimer();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _wireRealtime());
+  }
+
+  @override
+  void didUpdateWidget(covariant NotificationBell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.removeListener(_onControllerRefresh);
+      widget.controller?.addListener(_onControllerRefresh);
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.controller?.removeListener(_onControllerRefresh);
+    ReverbClient.instance.stateNotifier.removeListener(_onRealtimeStateChanged);
+    _unsubNotif?.call();
+    _unsubCounts?.call();
     _poll?.cancel();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _paused = true;
+      _poll?.cancel();
+      _poll = null;
+    } else if (state == AppLifecycleState.resumed) {
+      if (_paused) {
+        _paused = false;
+        refresh();
+        _restartPollTimer();
+      }
+    }
+  }
+
+  void _onControllerRefresh() {
+    if (mounted) refresh();
+  }
+
+  void _onRealtimeStateChanged() {
+    if (!mounted || _paused) return;
+    _restartPollTimer();
+  }
+
+  void _restartPollTimer() {
+    _poll?.cancel();
+    if (_paused) return;
+    final dur = ReverbClient.instance.isConnected
+        ? _connectedInterval
+        : _fallbackInterval;
+    _poll = Timer.periodic(dur, (_) {
+      if (!_paused) refresh();
+    });
+  }
+
+  void _wireRealtime() {
+    if (!mounted || NotificationBell.debugCounts != null) return;
+    final auth = Provider.of<AuthProvider?>(context, listen: false);
+    final userId = auth?.user?.id;
+    if (userId == null) return;
+    final channel = 'private-user.$userId';
+    _unsubNotif?.call();
+    _unsubCounts?.call();
+    _unsubNotif = ReverbClient.instance.subscribe(
+      channel,
+      'notification.created',
+      (_) => refresh(),
+    );
+    _unsubCounts = ReverbClient.instance.subscribe(
+      channel,
+      'unread.updated',
+      (payload) {
+        if (!mounted) return;
+        final notifs = (payload['notifications'] as num?)?.toInt();
+        final msgs = (payload['messages'] as num?)?.toInt();
+        if (notifs != null && msgs != null) {
+          setState(() => _unread = notifs);
+          widget.onCounts?.call(notifs, msgs);
+        } else {
+          refresh();
+        }
+      },
+    );
+  }
+
   /// Public so a shell can force a refresh after it changes something itself.
   Future<void> refresh() async {
+    if (_inFlight) return;
+    _inFlight = true;
     try {
       final probe = NotificationBell.debugCounts;
       final counts = probe != null ? await probe() : await _service.unreadCounts();
@@ -71,6 +179,8 @@ class NotificationBellState extends State<NotificationBell> {
     } catch (_) {
       // A badge is never worth an error banner. The panel reports failures
       // when it is actually opened.
+    } finally {
+      _inFlight = false;
     }
   }
 
@@ -92,7 +202,11 @@ class NotificationBellState extends State<NotificationBell> {
       clipBehavior: Clip.none,
       children: [
         IconButton(
-          tooltip: 'Notifications',
+          tooltip: LocaleProvider.trFallbackEn(
+            context,
+            id: 'Notifikasi',
+            en: 'Notifications',
+          ),
           onPressed: _openPanel,
           icon: Icon(
             _unread > 0 ? Icons.notifications_active : Icons.notifications_none,
@@ -107,7 +221,10 @@ class NotificationBellState extends State<NotificationBell> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                 constraints: const BoxConstraints(minWidth: 16),
-                color: AppTheme.primary,
+                decoration: const BoxDecoration(
+                  color: AppColors.crimsonAccent,
+                  borderRadius: AppRadius.pillBorder,
+                ),
                 alignment: Alignment.center,
                 child: Text(
                   _unread > 99 ? '99+' : '$_unread',
@@ -183,10 +300,12 @@ class _NotificationPanelState extends State<_NotificationPanel> {
   }
 
   Future<void> _open(AppNotification notification) async {
-    // Marked read on the way out rather than awaited first: the navigation is
-    // what the tap was for, and a failed mark-read would only strand the user.
     if (!notification.read) {
-      unawaited(_service.markRead(notification.id));
+      try {
+        await _service.markRead(notification.id);
+      } catch (_) {
+        // Navigation should still proceed even if mark-read failed transiently.
+      }
     }
 
     if (!mounted) return;
@@ -208,17 +327,31 @@ class _NotificationPanelState extends State<_NotificationPanel> {
               children: [
                 Expanded(
                   child: Text(
-                    'Notifications',
+                    LocaleProvider.trFallbackEn(
+                      context,
+                      id: 'Notifikasi',
+                      en: 'Notifications',
+                    ),
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
                 ),
                 if (_unread > 0)
                   TextButton(
                     onPressed: _markAllRead,
-                    child: const Text('MARK ALL READ'),
+                    child: Text(
+                      LocaleProvider.trFallbackEn(
+                        context,
+                        id: 'TANDAI SEMUA DIBACA',
+                        en: 'MARK ALL READ',
+                      ),
+                    ),
                   ),
                 IconButton(
-                  tooltip: 'Close',
+                  tooltip: LocaleProvider.trFallbackEn(
+                    context,
+                    id: 'Tutup',
+                    en: 'Close',
+                  ),
                   onPressed: () => Navigator.pop(context),
                   icon: const Icon(Icons.close, size: 20),
                 ),
@@ -254,7 +387,16 @@ class _NotificationPanelState extends State<_NotificationPanel> {
           children: [
             Text(_error!, textAlign: TextAlign.center),
             const SizedBox(height: 12),
-            OutlinedButton(onPressed: _load, child: const Text('RETRY')),
+            OutlinedButton(
+              onPressed: _load,
+              child: Text(
+                LocaleProvider.trFallbackEn(
+                  context,
+                  id: 'COBA LAGI',
+                  en: 'RETRY',
+                ),
+              ),
+            ),
           ],
         ),
       );
@@ -273,13 +415,20 @@ class _NotificationPanelState extends State<_NotificationPanel> {
             ),
             const SizedBox(height: 12),
             Text(
-              'Nothing yet',
+              LocaleProvider.trFallbackEn(
+                context,
+                id: 'Belum ada notifikasi',
+                en: 'Nothing yet',
+              ),
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 4),
             Text(
-              'Finished jobs, replies from support and anything that needs '
-              'your attention will appear here.',
+              LocaleProvider.trFallbackEn(
+                context,
+                id: 'Prediksi selesai, balasan dukungan, dan pembaruan penting akan muncul di sini.',
+                en: 'Finished jobs, replies from support and anything that needs your attention will appear here.',
+              ),
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),

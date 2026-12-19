@@ -47,17 +47,26 @@ class AdminUserService {
   /// Omitting [password] makes the backend assign the shared default
   /// (`user12345678`), which it returns as `default_password`.
   Future<({UserModel user, String? defaultPassword})> create({
-    required String name,
+    String? firstName,
+    String? lastName,
+    String? name,
     String? phone,
+    String? institution,
     required String email,
     required String role,
     String? password,
   }) async {
+    final resolvedName = (name != null && name.trim().isNotEmpty)
+        ? name.trim()
+        : '${firstName?.trim() ?? ''} ${lastName?.trim() ?? ''}'.trim();
     final body = await _api.post(
       ApiConfig.adminUsers,
       data: {
-        'name': name,
+        if (firstName != null) 'first_name': firstName.trim(),
+        if (lastName != null) 'last_name': lastName.trim(),
+        'name': resolvedName,
         'phone': phone,
+        if (institution != null) 'institution': institution.trim(),
         'email': email,
         'role': role,
         if (password != null && password.isNotEmpty) 'password': password,
@@ -76,17 +85,31 @@ class AdminUserService {
     return UserModel.fromJson(Map<String, dynamic>.from(body['data'] as Map));
   }
 
-  /// PUT /admin/users/{id} — only name, phone, email and role are editable.
+  /// PUT /admin/users/{id}
   Future<UserModel> update({
     required int id,
-    required String name,
+    String? firstName,
+    String? lastName,
+    String? name,
     String? phone,
+    String? institution,
     required String email,
     required String role,
   }) async {
+    final resolvedName = (name != null && name.trim().isNotEmpty)
+        ? name.trim()
+        : '${firstName?.trim() ?? ''} ${lastName?.trim() ?? ''}'.trim();
     final body = await _api.put(
       '${ApiConfig.adminUsers}/$id',
-      data: {'name': name, 'phone': phone, 'email': email, 'role': role},
+      data: {
+        if (firstName != null) 'first_name': firstName.trim(),
+        if (lastName != null) 'last_name': lastName.trim(),
+        'name': resolvedName,
+        'phone': phone,
+        if (institution != null) 'institution': institution.trim(),
+        'email': email,
+        'role': role,
+      },
     );
 
     return UserModel.fromJson(Map<String, dynamic>.from(body['data'] as Map));

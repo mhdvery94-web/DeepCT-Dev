@@ -41,7 +41,11 @@ class ModelAdmission
             $this->available($model);
             $record = AnalysisRecord::whereKey($record->id)->lockForUpdate()->firstOrFail();
             abort_unless($record->status === 'uploaded', 409, 'This analysis has already been started.');
-            $record->update(['status' => 'pending', 'model_snapshot' => $this->snapshot($model)]);
+            $record->update([
+                'status' => 'pending',
+                'queued_at' => now(),
+                'model_snapshot' => $this->snapshot($model),
+            ]);
 
             return $record;
         });
@@ -53,7 +57,10 @@ class ModelAdmission
             $model = Model::whereKey($model->id)->lockForUpdate()->firstOrFail();
             $this->available($model);
 
-            return AnalysisRecord::create($attributes + ['model_snapshot' => $this->snapshot($model)]);
+            return AnalysisRecord::create($attributes + [
+                'queued_at' => ($attributes['status'] ?? null) === 'pending' ? now() : null,
+                'model_snapshot' => $this->snapshot($model),
+            ]);
         });
     }
 

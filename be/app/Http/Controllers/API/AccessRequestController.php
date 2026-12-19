@@ -113,9 +113,9 @@ class AccessRequestController extends Controller
             });
         }
 
-        // Pending first, then newest: the queue is what the admin came for.
+        // Pending first, then newest (portable SQL across MySQL & SQLite).
         $requests = $query
-            ->orderByRaw("FIELD(status, 'pending', 'approved', 'rejected')")
+            ->orderByRaw("CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 WHEN 'rejected' THEN 2 ELSE 3 END")
             ->orderByDesc('created_at')
             ->paginate($perPage);
 
@@ -145,60 +145,69 @@ class AccessRequestController extends Controller
      */
     public function approve(Request $request, $id)
     {
-        $accessRequest = AccessRequest::findOrFail($id);
-
-        if (!$accessRequest->isPending()) {
-            return response()->json([
-                'success' => false,
-                'message' => "This request was already {$accessRequest->status}.",
-            ], 409);
-        }
-
-        if (User::where('email', $accessRequest->email)->exists()) {
-            return response()->json([
-                'success' => false,
-                'message' => 'An account with this email already exists.',
-            ], 409);
-        }
-
         $validated = $request->validate([
             'role' => ['nullable', Rule::in(['admin', 'user'])],
             'note' => 'nullable|string|max:1000',
         ]);
 
-        $user = User::create([
-            'name' => $accessRequest->fullName(),
-            'email' => $accessRequest->email,
-            'phone' => $accessRequest->phone,
-            'password' => Hash::make(self::DEFAULT_PASSWORD),
-            // Handed out with a published default password, so the first sign-in
-            // has to replace it before anything else happens.
-            'must_change_password' => true,
-            'role' => $validated['role'] ?? 'user',
-            'is_active' => true,
-            'email_verified_at' => now(),
-        ]);
+        $outcome = \Illuminate\Support\Facades\DB::transaction(function () use ($request, $id, $validated) {
+            $accessRequest = AccessRequest::lockForUpdate()->findOrFail($id);
 
-        $accessRequest->update([
-            'status' => 'approved',
-            'review_note' => $validated['note'] ?? null,
-            'reviewed_by' => $request->user()->id,
-            'reviewed_at' => now(),
-            'created_user_id' => $user->id,
-        ]);
+            if (!$accessRequest->isPending()) {
+                return ['error' => "This request was already {$accessRequest->status}.", 'status' => 409];
+            }
 
-        UserActivity::create([
-            'user_id' => $request->user()->id,
-            'activity_type' => 'access_request_approved',
-            'description' => "Approved access request from {$accessRequest->email}",
-            'ip_address' => $request->ip(),
-            'user_agent' => $request->userAgent(),
-            'metadata' => [
-                'access_request_id' => $accessRequest->id,
+            if (User::where('email', $accessRequest->email)->exists()) {
+                return ['error' => 'An account with this email already exists.', 'status' => 409];
+            }
+
+            $user = User::create([
+                'first_name' => $accessRequest->first_name,
+                'last_name' => $accessRequest->last_name,
+                'name' => $accessRequest->fullName(),
+                'email' => $accessRequest->email,
+                'phone' => $accessRequest->phone,
+                'institution' => $accessRequest->institution,
+                'password' => Hash::make(self::DEFAULT_PASSWORD),
+                'must_change_password' => true,
+                'role' => $validated['role'] ?? 'user',
+                'is_active' => true,
+                'email_verified_at' => now(),
+            ]);
+
+            $accessRequest->update([
+                'status' => 'approved',
+                'review_note' => $validated['note'] ?? null,
+                'reviewed_by' => $request->user()->id,
+                'reviewed_at' => now(),
                 'created_user_id' => $user->id,
-                'name' => $user->name,
-            ],
-        ]);
+            ]);
+
+            UserActivity::create([
+                'user_id' => $request->user()->id,
+                'activity_type' => 'access_request_approved',
+                'description' => "Approved access request from {$accessRequest->email}",
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+                'metadata' => [
+                    'access_request_id' => $accessRequest->id,
+                    'created_user_id' => $user->id,
+                    'name' => $user->name,
+                ],
+            ]);
+
+            return ['user' => $user, 'accessRequest' => $accessRequest];
+        });
+
+        if (isset($outcome['error'])) {
+            return response()->json([
+                'success' => false,
+                'message' => $outcome['error'],
+            ], $outcome['status']);
+        }
+
+        $user = $outcome['user'];
+        $accessRequest = $outcome['accessRequest'];
 
         // They cannot read this until they sign in, which is exactly when it
         // is worth having: the first thing in their bell says they are in.
@@ -210,9 +219,12 @@ class AccessRequestController extends Controller
             'data' => [
                 'user' => [
                     'id' => $user->id,
-                    'name' => $user->name,
+                    'first_name' => $user->first_name,
+                    'last_name' => $user->last_name,
                     'name' => $user->name,
                     'email' => $user->email,
+                    'phone' => $user->phone,
+                    'institution' => $user->institution,
                     'role' => $user->role,
                 ],
                 // Shown once so the admin can pass it on; it is not stored

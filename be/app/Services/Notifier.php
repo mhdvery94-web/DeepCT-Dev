@@ -91,6 +91,26 @@ class Notifier
         );
     }
 
+    /** One account sent a direct message to another account. */
+    public static function directMessage(
+        User $recipient,
+        User $sender,
+        Conversation $conversation,
+        Message $message,
+    ): void {
+        self::push(
+            collect([$recipient]),
+            type: 'message.direct',
+            title: "Message from {$sender->name}",
+            body: self::preview($message->body),
+            link: 'messages',
+            meta: [
+                'conversation_id' => $conversation->id,
+                'sender_id' => $sender->id,
+            ],
+        );
+    }
+
     // ----------------------------------------------------------- predictions
 
     public static function predictionCompleted(AnalysisRecord $record, int $frames): void
@@ -218,6 +238,53 @@ class Notifier
         );
     }
 
+    /** An active registered user requested a password reset. Goes to admins. */
+    public static function passwordResetRequested(User $user, Conversation $conversation, Message $message): void
+    {
+        self::push(
+            self::admins(),
+            type: 'account.password_reset_request',
+            title: "Password reset request: {$user->name}",
+            body: self::preview($message->body),
+            link: 'messages',
+            meta: ['conversation_id' => $conversation->id, 'user_id' => $user->id],
+        );
+    }
+
+    /** Admin manually cleaned prediction files before 24h expiry. */
+    public static function predictionFilesCleaned(AnalysisRecord $record): void
+    {
+        if (!$record->user_id) {
+            return;
+        }
+
+        self::push(
+            self::user($record->user_id),
+            type: 'prediction.files_cleaned',
+            title: 'Prediction files removed',
+            body: "Files for {$record->file_name} were removed by an administrator to free storage. "
+                . 'Your research history and evidence thumbnails are preserved.',
+            link: "predictions/{$record->id}",
+            meta: ['analysis_record_id' => $record->id, 'job_id' => $record->job_id],
+        );
+    }
+
+    /** StorageGuard refused an upload with HTTP 507; alert admins (15-min cooldown). */
+    public static function storageFull(string $detail): void
+    {
+        if (!\Illuminate\Support\Facades\Cache::add('storage_full_notify_cooldown', true, now()->addMinutes(15))) {
+            return;
+        }
+
+        self::push(
+            self::admins(),
+            type: 'storage.full',
+            title: 'Storage space low / upload refused',
+            body: self::preview($detail),
+            link: 'storage',
+        );
+    }
+
     // --------------------------------------------------------------- plumbing
 
     /** @return Collection<int, User> */
@@ -256,6 +323,22 @@ class Notifier
 
             foreach ($recipients as $recipient) {
                 $recipient->notify($notification);
+
+                RealtimeBroadcaster::emit(new \App\Events\NotificationCreated(
+                    userId: (int) $recipient->id,
+                    notification: [
+                        'type' => $type,
+                        'title' => $title,
+                        'body' => $body,
+                        'link' => $link,
+                        'meta' => $meta,
+                    ],
+                ));
+                RealtimeBroadcaster::emit(new \App\Events\UnreadCountsUpdated(
+                    userId: (int) $recipient->id,
+                    notifications: $recipient->unreadNotifications()->count(),
+                    messages: \App\Http\Controllers\API\MessageController::unreadTotalForUser($recipient),
+                ));
             }
         } catch (\Throwable $e) {
             Log::warning("Notification '{$type}' could not be delivered: {$e->getMessage()}");

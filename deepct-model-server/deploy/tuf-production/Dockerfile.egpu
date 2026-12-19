@@ -1,0 +1,31 @@
+# DeepCT AI — Isolated e-GPU (RTX 5070 Ti Blackwell sm_120) Docker Worker
+# Official NVIDIA NGC TensorFlow image (native CUDA 12.8+ / cuDNN 9 / Blackwell support,
+# eliminating experimental tf-nightly 2.23.0-dev cuSOLVER bugs).
+FROM nvcr.io/nvidia/tensorflow:25.02-tf2-py3
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    CUDA_DEVICE_ORDER=PCI_BUS_ID \
+    CUDA_VISIBLE_DEVICES=0 \
+    TF_CPP_MIN_LOG_LEVEL=2 \
+    DEEPCT_WORKER_GPU_INDEX=1 \
+    DEEPCT_WORKER_HOST=0.0.0.0 \
+    DEEPCT_WORKER_PORT=8011 \
+    DEEPCT_WORKER_MODE=docker-egpu \
+    BASE_MODEL_PATH=/models
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir \
+    "numpy<2" \
+    fastapi \
+    uvicorn \
+    python-multipart \
+    pillow \
+    "tifffile<2025"
+
+COPY gpu_worker.py /app/gpu_worker.py
+
+EXPOSE 8011
+
+CMD ["python3", "/app/gpu_worker.py"]

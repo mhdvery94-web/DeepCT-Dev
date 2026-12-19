@@ -26,14 +26,27 @@ class ModelController extends Controller
      */
     public function index(Request $request)
     {
-        $perPage = $request->input('per_page', 15);
+        $perPage = max(1, min((int) $request->input('per_page', 15), 100));
         $status = $request->input('status');
+        $search = trim((string) $request->input('search', ''));
 
         $query = Model::query();
 
         // Filter by status
         if ($status) {
             $query->where('status', $status);
+        }
+
+        // Filter by search term across model metadata
+        if ($search !== '') {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")
+                    ->orWhere('slug', 'like', "%{$search}%")
+                    ->orWhere('version', 'like', "%{$search}%")
+                    ->orWhere('description', 'like', "%{$search}%")
+                    ->orWhere('endpoint_url', 'like', "%{$search}%")
+                    ->orWhere('managed_model_id', 'like', "%{$search}%");
+            });
         }
 
         $models = $query->orderBy('created_at', 'desc')->paginate($perPage);
@@ -420,7 +433,7 @@ class ModelController extends Controller
             ], 403);
         }
 
-        if ($model->status !== 'online') {
+        if (!in_array($model->status, ['online', 'trouble'], true)) {
             return response()->json([
                 'success' => false,
                 'message' => "Model sedang {$model->status}, tidak dapat melakukan test prediksi",

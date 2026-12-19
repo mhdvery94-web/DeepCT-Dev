@@ -27,23 +27,33 @@ class AvatarController extends Controller
      * an anonymous visitor enumerating ids should not be able to harvest
      * pictures of the research staff.
      */
-    public function show($id)
+    public function show(Request $request, $id)
     {
         $user = User::findOrFail($id);
 
         if (!$user->hasAvatar() || !Storage::exists($user->avatar_path)) {
-            // 404 rather than a default image: the client draws the initials
-            // frame itself, and a server-side placeholder would be a second
-            // opinion about what "no photo" looks like.
             abort(404);
         }
 
-        return response()->file(Storage::path($user->avatar_path), [
+        $etag = '"' . md5((string) $user->avatar_path) . '"';
+        $cacheControl = $request->query('v') === $user->avatarVersion()
+            ? 'private, max-age=86400, immutable'
+            : 'private, max-age=3600, must-revalidate';
+
+        if (trim((string) $request->header('If-None-Match')) === $etag) {
+            return response('', 304, [
+                'ETag' => $etag,
+                'Cache-Control' => $cacheControl,
+            ]);
+        }
+
+        $response = response()->file(Storage::path($user->avatar_path), [
             'Content-Type' => $user->avatar_mime ?? 'application/octet-stream',
-            // A new upload writes a new filename, so a cached URL is never a
-            // stale picture — it is simply no longer referenced.
-            'Cache-Control' => 'private, max-age=3600',
+            'Cache-Control' => $cacheControl,
         ]);
+        $response->setEtag(trim($etag, '"'));
+
+        return $response;
     }
 
     /** POST /api/me/avatar — the caller's own photo. */

@@ -2,19 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../services/auth_provider.dart';
+import '../../services/locale_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/change_password_dialog.dart';
+import '../../widgets/wave_header.dart';
+import 'access_denied_screen.dart';
 
-/// Stands between a signed-in account and its console until the account is off
-/// the default password.
-///
-/// Accounts are created by an administrator, or by approving a request from
-/// the landing page, and every one starts on the same published default. An
-/// account left on it is effectively public. Nothing but the platform can
-/// insist otherwise, so this does.
-///
-/// A screen rather than a dialog: a dialog can be dismissed by the system back
-/// gesture, and a "required" step that a swipe skips is not required at all.
+/// Stands between a signed-in account and its console until the account is
+/// active and off its temporary administrator-issued password.
 class PasswordGate extends StatelessWidget {
   final Widget child;
 
@@ -24,7 +19,9 @@ class PasswordGate extends StatelessWidget {
   Widget build(BuildContext context) {
     final user = context.watch<AuthProvider>().user;
 
-    if (user == null || !user.mustChangePassword) return child;
+    if (user == null) return child;
+    if (!user.isActive) return const AccessDeniedScreen();
+    if (!user.mustChangePassword) return child;
 
     return const _ForcedPasswordChangeScreen();
   }
@@ -36,58 +33,122 @@ class _ForcedPasswordChangeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final auth = context.read<AuthProvider>();
+    final topPadding = MediaQuery.paddingOf(context).top;
 
     return PopScope(
-      // There is nowhere to go back to: the console is on the other side of
-      // this form, and the landing page is a sign-out away.
       canPop: false,
       child: Scaffold(
-        backgroundColor: AppTheme.background,
-        body: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 460),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      decoration: BoxDecoration(
-                        color: AppTheme.surface,
-                        border: Border.all(color: AppTheme.border),
-                      ),
-                      child: ChangePasswordForm(
-                        mandatory: true,
-                        onChanged: (message) {
-                          // Clearing the flag is what swaps the console in:
-                          // the gate watches the provider.
-                          auth.clearMustChangePassword();
-
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(message),
-                              backgroundColor: AppTheme.success,
+        backgroundColor: AppColors.canvasLight,
+        body: SingleChildScrollView(
+          child: Column(
+            children: [
+              WaveHeader(
+                height: 152 + topPadding,
+                padding: EdgeInsets.fromLTRB(20, 14 + topPadding, 20, 32),
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  child: Row(
+                    children: [
+                      const BrandEmblem(size: 40, darkBackground: true),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              LocaleProvider.tr(
+                                context,
+                                id: 'Keamanan Akun',
+                                en: 'Account Security',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
                             ),
-                          );
-                        },
+                            Text(
+                              LocaleProvider.tr(
+                                context,
+                                id: 'Pembaruan kata sandi wajib saat login pertama',
+                                en: 'Password update required on first sign-in',
+                              ),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.white.withValues(alpha: 0.78),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    TextButton(
-                      onPressed: () async {
-                        await auth.logout();
-                        if (!context.mounted) return;
-                        Navigator.of(
-                          context,
-                        ).popUntil((route) => route.isFirst);
-                      },
-                      child: const Text('SIGN OUT INSTEAD'),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 460),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceCard,
+                            borderRadius: AppRadius.cardBorder,
+                            border: Border.all(color: AppColors.borderSubtle),
+                            boxShadow: [
+                              BoxShadow(
+                                color: AppColors.navyPrimary.withValues(
+                                  alpha: 0.06,
+                                ),
+                                blurRadius: 16,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: ChangePasswordForm(
+                            mandatory: true,
+                            onChanged: (message) {
+                              auth.clearMustChangePassword();
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(message),
+                                  backgroundColor: AppColors.statusSuccess,
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        TextButton.icon(
+                          onPressed: () async {
+                            await auth.logout();
+                            if (!context.mounted) return;
+                            Navigator.of(
+                              context,
+                            ).popUntil((route) => route.isFirst);
+                          },
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.crimsonAccent,
+                          ),
+                          icon: const Icon(Icons.logout_rounded, size: 18),
+                          label: Text(
+                            LocaleProvider.tr(
+                              context,
+                              id: 'Keluar Sesi',
+                              en: 'Sign Out',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),

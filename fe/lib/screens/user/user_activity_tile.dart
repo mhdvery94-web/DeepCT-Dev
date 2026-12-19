@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../models/activity_log.dart';
+import '../../services/locale_provider.dart';
 import '../../theme/app_theme.dart';
 
 /// One row of a researcher's own audit trail.
@@ -44,11 +45,12 @@ class UserActivityTile extends StatelessWidget {
 
   static String _two(int n) => n.toString().padLeft(2, '0');
 
-  /// Relative age, e.g. "12m ago". Rows predating a schema change may carry no
-  /// timestamp at all.
-  String get _timeLabel {
+  /// Relative age, e.g. "12m ago" / "12m lalu".
+  String _timeLabel(BuildContext context) {
+    String tr(String id, String en) =>
+        LocaleProvider.trFallbackEn(context, id: id, en: en);
     final createdAt = activity.createdAt;
-    if (createdAt == null) return 'unknown time';
+    if (createdAt == null) return tr('waktu tidak diketahui', 'unknown time');
 
     final local = createdAt.toLocal();
 
@@ -58,15 +60,20 @@ class UserActivityTile extends StatelessWidget {
     }
 
     final diff = DateTime.now().difference(local);
-    if (diff.inMinutes < 1) return 'just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    return '${diff.inDays}d ago';
+    if (diff.inMinutes < 1) return tr('baru saja', 'just now');
+    if (diff.inMinutes < 60) {
+      return tr('${diff.inMinutes}m lalu', '${diff.inMinutes}m ago');
+    }
+    if (diff.inHours < 24) {
+      return tr('${diff.inHours}j lalu', '${diff.inHours}h ago');
+    }
+    return tr('${diff.inDays}h lalu', '${diff.inDays}d ago');
   }
 
   @override
   Widget build(BuildContext context) {
     final color = _color;
+    final timeText = _timeLabel(context);
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -83,8 +90,8 @@ class UserActivityTile extends StatelessWidget {
       ),
       subtitle: Text(
         activity.ipAddress != null
-            ? '$_timeLabel • ${activity.ipAddress}'
-            : _timeLabel,
+            ? '$timeText • ${activity.ipAddress}'
+            : timeText,
         style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
       ),
       trailing: Container(

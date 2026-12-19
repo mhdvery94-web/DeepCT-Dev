@@ -24,8 +24,11 @@ class User extends Authenticatable
      * @var list<string>
      */
     protected $fillable = [
+        'first_name',
+        'last_name',
         'name',
         'phone',
+        'institution',
         'email',
         'email_verified_at',
         'password',
@@ -55,7 +58,7 @@ class User extends Authenticatable
      * Appended so every endpoint that returns a user carries the photo,
      * including the ones that just hand back `$query->paginate()->items()`.
      */
-    protected $appends = ['avatar_url'];
+    protected $appends = ['avatar_url', 'avatar_version'];
 
     /**
      * Get the attributes that should be cast.
@@ -149,10 +152,22 @@ class User extends Authenticatable
         return $this->hasAvatar() ? "/users/{$this->id}/avatar" : null;
     }
 
+    /** Short deterministic version token for cache busting (?v=) when avatar changes. */
+    public function avatarVersion(): ?string
+    {
+        return $this->hasAvatar() ? substr(md5((string) $this->avatar_path), 0, 10) : null;
+    }
+
     /** Backs the appended `avatar_url` attribute. */
     public function getAvatarUrlAttribute(): ?string
     {
         return $this->avatarUrl();
+    }
+
+    /** Backs the appended `avatar_version` attribute. */
+    public function getAvatarVersionAttribute(): ?string
+    {
+        return $this->avatarVersion();
     }
 
     /**
@@ -165,12 +180,16 @@ class User extends Authenticatable
     {
         return [
             'id' => $this->id,
-            'phone' => $this->phone,
+            'first_name' => $this->first_name,
+            'last_name' => $this->last_name,
             'name' => $this->name,
+            'phone' => $this->phone,
+            'institution' => $this->institution,
             'email' => $this->email,
             'role' => $this->role,
             'is_active' => $this->is_active,
             'avatar_url' => $this->avatarUrl(),
+            'avatar_version' => $this->avatarVersion(),
             // The client blocks the console behind a password change while
             // this is true, so it has to travel with every user payload the
             // app authenticates from -- login and `/user` both.

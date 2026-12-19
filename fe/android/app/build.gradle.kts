@@ -60,12 +60,15 @@ android {
 // assembleRelease during `afterEvaluate`, and an action registered here could
 // land ahead of it and run before the file exists.
 val renameReleaseApk by tasks.registering {
-    description = "Copies the release APK to app-deepCT-ai.apk."
+    description = "Copies the release APK to a versioned filename without overwriting previous releases."
     doLast {
         val outputs = layout.buildDirectory.dir("outputs/flutter-apk").get().asFile
         val built = File(outputs, "app-release.apk")
+        val versionName = android.defaultConfig.versionName ?: "1.0.0"
+        val versionedFile = File(outputs, "deepct-ai-v$versionName.apk")
         if (built.exists()) {
-            built.copyTo(File(outputs, "app-deepCT-ai.apk"), overwrite = true)
+            built.copyTo(versionedFile, overwrite = true)
+            logger.lifecycle("Copied versioned release APK to ${versionedFile.absolutePath}")
         } else {
             logger.warn("No app-release.apk in $outputs — nothing renamed.")
         }

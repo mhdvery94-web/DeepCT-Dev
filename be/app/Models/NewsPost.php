@@ -5,12 +5,39 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model as EloquentModel;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * One research news item, shown on the landing page slideshow.
  */
 class NewsPost extends EloquentModel
 {
+    public const PUBLIC_CACHE_VERSION_KEY = 'news:public:version';
+
+    protected static function booted(): void
+    {
+        static::saved(static fn () => self::bumpPublicCacheVersion());
+        static::deleted(static fn () => self::bumpPublicCacheVersion());
+    }
+
+    public static function publicCacheVersion(): int
+    {
+        try {
+            return (int) Cache::get(self::PUBLIC_CACHE_VERSION_KEY, 1);
+        } catch (\Throwable) {
+            return 1;
+        }
+    }
+
+    public static function bumpPublicCacheVersion(): void
+    {
+        try {
+            $next = self::publicCacheVersion() + 1;
+            Cache::forever(self::PUBLIC_CACHE_VERSION_KEY, $next);
+        } catch (\Throwable) {
+            // Never block writes if cache backend is momentarily unreachable.
+        }
+    }
     protected $fillable = [
         'title',
         'summary',

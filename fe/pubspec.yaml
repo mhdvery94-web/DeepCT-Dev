@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.0+1
+version: 1.0.0+17
 
 environment:
   sdk: ^3.12.2
@@ -107,7 +107,7 @@ flutter_launcher_icons:
     generate: true
     image_path: "assets/icon/app_icon.png"
     background_color: "#FFFFFF"
-    theme_color: "#B91C1C"
+    theme_color: "#0B1736"
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -125,6 +125,7 @@ flutter:
   # generator and is never loaded at runtime.
   assets:
     - assets/branding/brin_logo.png
+    - assets/icon/app_icon.png
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

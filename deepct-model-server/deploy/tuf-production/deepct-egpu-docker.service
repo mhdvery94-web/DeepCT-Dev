@@ -1,0 +1,17 @@
+[Unit]
+Description=DeepCT AI Isolated e-GPU (RTX 5070 Ti) Docker Worker
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 25); do [ -c /dev/nvidia1 ] && exit 0; sleep 1; done; exit 0'
+ExecStart=/home/jihyo-yue/Documents/AI/model-server/run-egpu-docker.sh
+ExecStop=-/usr/bin/docker stop -t 10 deepct-egpu-worker
+Restart=on-failure
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

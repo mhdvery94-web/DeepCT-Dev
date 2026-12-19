@@ -1,27 +1,28 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'theme/app_theme.dart';
 import 'services/auth_provider.dart';
+import 'services/connection_monitor.dart';
+import 'services/locale_provider.dart';
 import 'screens/landing/landing_page.dart';
 import 'screens/admin/admin_shell.dart';
 import 'screens/user/user_shell.dart';
+import 'screens/auth/access_denied_screen.dart';
 import 'screens/auth/password_gate.dart';
+import 'screens/auth/splash_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // The whole app is light-themed, so the status bar needs dark icons to stay
-  // readable.
-  //
-  // `statusBarColor` is set for iOS and older Android only: it is a no-op for
-  // apps targeting SDK 35+, and this one targets 36. The strip's colour comes
-  // from [_SystemBarStrip] in the widget tree instead -- see the note there.
+  // Status bar strip uses Deep Navy (`AppTheme.systemBar`), so light status bar
+  // icons keep clock and battery indicators crisp and readable.
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.dark, // Android
-      statusBarBrightness: Brightness.light, // iOS
+      statusBarIconBrightness: Brightness.light, // Android
+      statusBarBrightness: Brightness.dark, // iOS
     ),
   );
 
@@ -29,47 +30,41 @@ void main() {
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  /// Whether to run the startup `BRIN -> DeepCT-AI` animated splash before
+  /// revealing the initial destination. Defaults to `true` in production;
+  /// layout-only tests may pass `false` to jump straight to [LandingPage].
+  final bool showIntro;
+
+  const MyApp({super.key, this.showIntro = true});
 
   @override
   Widget build(BuildContext context) {
-    return ChangeNotifierProvider(
-      create: (_) => AuthProvider(),
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => AuthProvider()),
+        ChangeNotifierProvider(create: (_) => LocaleProvider()..load()),
+      ],
       child: MaterialApp(
-        title: 'BRIN Neural Network Portal',
+        title: 'DeepCT-AI · BRIN Platform',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.lightTheme,
-        // Applied here rather than per screen so no screen can be built that
-        // runs up under the clock and battery.
-        builder: (context, child) => _SystemBarStrip(child: child),
-        home: const AppInitializer(),
+        builder: (context, child) {
+          final mq = MediaQuery.of(context);
+          final baseScale = mq.textScaler.scale(14) / 14;
+          final boosted = (baseScale * 1.10).clamp(1.08, 1.65);
+          return MediaQuery(
+            data: mq.copyWith(textScaler: TextScaler.linear(boosted)),
+            child: _SystemBarStrip(child: child),
+          );
+        },
+        home: AppInitializer(showIntro: showIntro),
       ),
     );
   }
 }
 
 /// Gives the system status bar a strip of its own, distinct from the screen
-/// underneath it.
-///
-/// Android 15 (API 35) made edge-to-edge mandatory and Android 16 (API 36)
-/// removed the opt-out entirely, so an app targeting 36 — as this one does —
-/// **cannot decline to draw behind the status bar**, and `setStatusBarColor`
-/// is a no-op there. What it can still do is paint that strip itself, which is
-/// what this does: the band below is the app's own pixels, coloured to read as
-/// the system's territory instead of as an extension of whatever header
-/// follows it. Before this, the white surface ran unbroken from the clock down
-/// into the page and the app looked like it had swallowed the status bar.
-///
-/// [MediaQuery.removePadding] is the other half: without it every descendant
-/// `SafeArea` would reserve the same inset a second time and leave a double
-/// gap.
-///
-/// Reads `MediaQuery.padding`, the same inset `SafeArea` consumes, rather than
-/// `viewPadding` — the two differ once a keyboard is up, and taking the one
-/// being replaced is what keeps the arithmetic honest.
-///
-/// On web `padding.top` is zero, so this collapses to nothing — browsers have
-/// no status bar to make room for.
+/// underneath it (mandatory on Android 15/16 targeting SDK 35+).
 class _SystemBarStrip extends StatelessWidget {
   final Widget? child;
 
@@ -97,49 +92,98 @@ class _SystemBarStrip extends StatelessWidget {
 }
 
 class AppInitializer extends StatefulWidget {
-  const AppInitializer({super.key});
+  final bool showIntro;
+
+  const AppInitializer({super.key, this.showIntro = true});
 
   @override
   State<AppInitializer> createState() => _AppInitializerState();
 }
 
 class _AppInitializerState extends State<AppInitializer> {
+  late bool _introDone;
+  bool _authChecked = false;
+  Timer? _introFailsafe;
+
   @override
   void initState() {
     super.initState();
+    _introDone = !widget.showIntro;
+    if (widget.showIntro) {
+      // Hard failsafe so OEM animation throttling or battery saver can never
+      // leave the app trapped on the splash loading screen.
+      _introFailsafe = Timer(
+        const Duration(milliseconds: 3500),
+        _onIntroComplete,
+      );
+    }
+    ConnectionMonitor.instance.start();
     _checkAuthStatus();
   }
 
+  @override
+  void dispose() {
+    _introFailsafe?.cancel();
+    super.dispose();
+  }
+
   Future<void> _checkAuthStatus() async {
-    final authProvider = Provider.of<AuthProvider>(context, listen: false);
-    await authProvider.checkAuthStatus();
+    try {
+      final authProvider = Provider.of<AuthProvider>(context, listen: false);
+      await authProvider.checkAuthStatus().timeout(const Duration(seconds: 6));
+    } catch (_) {
+      // Never block entry on a failed or timed-out startup auth probe.
+    } finally {
+      if (mounted) {
+        setState(() => _authChecked = true);
+      }
+    }
+  }
+
+  void _onIntroComplete() {
+    _introFailsafe?.cancel();
+    if (!mounted || _introDone) return;
+    setState(() => _introDone = true);
   }
 
   @override
   Widget build(BuildContext context) {
+    final disableAnim = MediaQuery.disableAnimationsOf(context);
+
     return Consumer<AuthProvider>(
       builder: (context, authProvider, _) {
-        // Show loading while checking auth
-        if (authProvider.isLoading) {
-          return const Scaffold(
-            body: Center(
-              child: CircularProgressIndicator(color: AppTheme.primary),
-            ),
+        final Widget screen;
+        if (!_introDone || !_authChecked) {
+          screen = SplashScreen(
+            key: const ValueKey('app-splash'),
+            onComplete: _onIntroComplete,
           );
+        } else if (authProvider.isLoggedIn) {
+          final user = authProvider.user;
+          if (user != null && !user.isActive) {
+            screen = const AccessDeniedScreen(key: ValueKey('app-denied'));
+          } else {
+            screen = PasswordGate(
+              key: const ValueKey('app-console'),
+              child: authProvider.isAdmin
+                  ? const AdminShell()
+                  : const UserShell(),
+            );
+          }
+        } else {
+          screen = const LandingPage(key: ValueKey('app-landing'));
         }
 
-        // If logged in, route to appropriate dashboard
-        if (authProvider.isLoggedIn) {
-          // Both consoles sit behind the gate, so a stored session belonging
-          // to an account still on its default password lands on the password
-          // form rather than the dashboard.
-          return PasswordGate(
-            child: authProvider.isAdmin ? const AdminShell() : const UserShell(),
-          );
+        if (!widget.showIntro || disableAnim) {
+          return screen;
         }
 
-        // Not logged in, show landing page
-        return const LandingPage();
+        return AnimatedSwitcher(
+          duration: const Duration(milliseconds: 380),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          child: screen,
+        );
       },
     );
   }

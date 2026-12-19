@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +9,7 @@ import '../../models/model_status_message.dart';
 import '../../models/prediction.dart';
 import '../../models/prediction_frame.dart';
 import '../../services/api_client.dart';
+import '../../services/locale_provider.dart';
 import '../../services/me_service.dart';
 import '../../services/prediction_service.dart';
 import '../../services/upload_resume_store.dart';
@@ -18,14 +22,13 @@ import '../../widgets/app_dialog.dart';
 import '../../widgets/async_state_views.dart';
 import '../../widgets/frame_stack_viewer.dart';
 import '../../widgets/model_status_strip.dart';
+import '../../widgets/scale_tap_button.dart';
+import '../../widgets/scanning_laser_overlay.dart';
 
-/// Start a new interpolation job: pick a model, pick a ZIP, upload.
-///
-/// Upload transport is chosen for the user by [PredictionService] — a single
-/// request for small archives, the resumable chunked flow otherwise — so this
-/// screen only tracks one 0..1 progress figure.
+/// Start a new CT prediction job: pick a model, pick a ZIP or numbered TIFFs,
+/// upload with resumable 32 MiB chunks (with animated scanning overlay & live
+/// cancellation), preview landed frames, then start GPU inference.
 class UploadScreen extends StatefulWidget {
-  /// Called once a job has been queued, so the shell can show the history.
   final void Function(Prediction queued)? onQueued;
 
   const UploadScreen({super.key, this.onQueued});
@@ -37,6 +40,7 @@ class UploadScreen extends StatefulWidget {
 class _UploadScreenState extends State<UploadScreen> {
   final MeService _meService = MeService();
   final PredictionService _service = PredictionService();
+  final ScrollController _scrollController = ScrollController();
 
   bool _loadingModels = true;
   bool _refreshingModels = false;
@@ -48,20 +52,18 @@ class _UploadScreenState extends State<UploadScreen> {
   String? _fileName;
 
   bool _uploading = false;
-
-  /// Set once bytes have landed and nothing is queued yet.
-  ///
-  /// This is the whole point of splitting upload from analysis: the frames
-  /// exist and can be looked at, and the GPU slot is not spent until someone
-  /// says so.
+  bool _bundling = false;
   Prediction? _uploaded;
   List<PredictionFrame> _uploadedFrames = const [];
   bool _starting = false;
   double _progress = 0;
+  double? _resumeBaseProgress;
   String? _uploadError;
+  CancelToken? _uploadCancelToken;
+  DateTime? _uploadStartedAt;
+  Duration _uploadElapsed = Duration.zero;
+  Timer? _uploadClock;
 
-  /// An upload from an earlier run that never finished. The bytes are gone —
-  /// only the session is remembered — so resuming asks for the same file back.
   PendingUpload? _pending;
 
   @override
@@ -73,8 +75,103 @@ class _UploadScreenState extends State<UploadScreen> {
 
   @override
   void dispose() {
+    _uploadClock?.cancel();
+    _scrollController.dispose();
+    _uploadCancelToken?.cancel('Screen disposed');
     _source?.close();
     super.dispose();
+  }
+
+  void _startUploadClock() {
+    _uploadClock?.cancel();
+    _uploadStartedAt = DateTime.now();
+    _uploadElapsed = Duration.zero;
+    _uploadClock = Timer.periodic(const Duration(seconds: 1), (_) {
+      final started = _uploadStartedAt;
+      if (!mounted || started == null) return;
+      setState(() => _uploadElapsed = DateTime.now().difference(started));
+    });
+  }
+
+  void _stopUploadClock() {
+    _uploadClock?.cancel();
+    _uploadClock = null;
+    _uploadStartedAt = null;
+  }
+
+  static String _formatClock(Duration d) {
+    final totalSecs = d.inSeconds.clamp(0, 86400 * 7);
+    final hrs = totalSecs ~/ 3600;
+    final mins = (totalSecs % 3600) ~/ 60;
+    final secs = totalSecs % 60;
+    final mm = mins.toString().padLeft(2, '0');
+    final ss = secs.toString().padLeft(2, '0');
+    if (hrs > 0) {
+      return '${hrs.toString().padLeft(2, '0')}:$mm:$ss';
+    }
+    return '$mm:$ss';
+  }
+
+  String _uploadEtaLabel(BuildContext context) {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+    if (_starting) return tr('Menjadwalkan GPU…', 'Scheduling GPU…');
+    if (_progress >= 0.995) return tr('Validasi server…', 'Server validation…');
+    final elapsedMs = _uploadStartedAt == null
+        ? 0
+        : DateTime.now().difference(_uploadStartedAt!).inMilliseconds;
+    final base = _resumeBaseProgress ?? 0.0;
+    final deltaProgress = (_progress - base).clamp(0.0, 1.0);
+    if (deltaProgress < 0.015 || elapsedMs < 800) {
+      return tr('Menghitung…', 'Calculating…');
+    }
+    final remainingProgress = (1.0 - _progress).clamp(0.0, 1.0);
+    final remMs = ((remainingProgress / deltaProgress) * elapsedMs)
+        .clamp(0, 86400000)
+        .round();
+    return '~${_formatClock(Duration(milliseconds: remMs))}';
+  }
+
+  String _uploadDetailLabel(BuildContext context) {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+    if (_starting) {
+      return tr(
+        'Menyiapkan antrean GPU ASUS TUF…',
+        'Preparing ASUS TUF GPU queue…',
+      );
+    }
+    final total = _source?.length ?? 0;
+    if (total <= 0) return tr('Mempersiapkan arsip…', 'Preparing archive…');
+    if (_progress <= 0.001) {
+      return tr(
+        'Menghitung checksum & membuka sesi (${_mb(total)})…',
+        'Computing checksum & opening session (${_mb(total)})…',
+      );
+    }
+    if (_progress >= 0.995) {
+      return tr(
+        '100% terkirim (${_mb(total)}) · Mengekstrak & memvalidasi di server…',
+        '100% uploaded (${_mb(total)}) · Extracting & validating on server…',
+      );
+    }
+    final sent = (total * _progress).round();
+    final baseSent = (total * (_resumeBaseProgress ?? 0.0)).round();
+    final sessionSent = (sent - baseSent).clamp(0, total);
+    final elapsedSec = _uploadStartedAt == null
+        ? 0.0
+        : DateTime.now().difference(_uploadStartedAt!).inMilliseconds / 1000.0;
+    final speedMbs = elapsedSec > 0.3 && sessionSent > 0
+        ? (sessionSent / (1024 * 1024)) / elapsedSec
+        : 0.0;
+    final speedPart = speedMbs > 0
+        ? ' · ${speedMbs.toStringAsFixed(1)} MB/s'
+        : '';
+    return '${_mb(sent)} / ${_mb(total)}$speedPart';
+  }
+
+  void _cancelUpload() {
+    _uploadCancelToken?.cancel('Dibatalkan pengguna');
   }
 
   Future<void> _loadPending() async {
@@ -101,7 +198,6 @@ class _UploadScreenState extends State<UploadScreen> {
       if (!mounted) return;
       setState(() {
         _models = models;
-        // Preselect the first reachable model so the common case is one tap.
         _selectedModel =
             models.where((m) => m.isAvailable).firstOrNull ??
             models.firstOrNull;
@@ -116,14 +212,6 @@ class _UploadScreenState extends State<UploadScreen> {
     }
   }
 
-  /// Re-checks model status in place, without the full-screen loading state
-  /// [_loadModels] shows on first entry -- a model reported offline is the
-  /// whole reason to press this, and losing the file already picked in step 2
-  /// while checking would defeat the point.
-  ///
-  /// This probes the endpoints rather than re-reading the scheduler's last
-  /// answer, which is a minute old at worst. Pressing refresh and being told
-  /// the same stale thing is not a refresh.
   Future<void> _refreshModels() async {
     setState(() => _refreshingModels = true);
 
@@ -150,29 +238,9 @@ class _UploadScreenState extends State<UploadScreen> {
   }
 
   Future<void> _pickFile() async {
-    // file_picker 11 exposes this statically; the older `FilePicker.platform`
-    // accessor is gone.
-    //
-    // `FileType.any` rather than a `.zip` filter, with the check done in Dart
-    // below instead. A `FileType.custom` filter is not portable, and asking
-    // for one actively broke mobile web:
-    //
-    //  - On Android the plugin resolves `custom` to an intent type of `*/*`
-    //    regardless, so it never filtered anything there in the first place.
-    //  - On a mobile browser it becomes `accept=" .zip"`, which Chrome must
-    //    translate into MIME types to build the Android file-chooser intent.
-    //    Providers report a ZIP as `application/octet-stream` or
-    //    `application/x-zip-compressed` at least as often as
-    //    `application/zip`, so the archive renders greyed out and cannot be
-    //    selected at all. The same upload works from a laptop browser, where
-    //    the OS dialog filters by extension rather than by MIME type.
     final result = await FilePicker.pickFiles(
       type: FileType.any,
-      // Several loose .tif frames are as valid a choice as one archive, so a
-      // researcher no longer has to zip them first.
       allowMultiple: true,
-      // Native ZIPs stay on disk and are read one range at a time. The web
-      // picker still supplies bytes because it has no filesystem path.
       withData: kIsWeb,
     );
 
@@ -185,7 +253,6 @@ class _UploadScreenState extends State<UploadScreen> {
 
     if (!mounted) return;
 
-    // Nothing filtered this for us on any platform, so it is checked here.
     final tiffs = picked
         .where((f) => hasExtension(f.name, const ['tif', 'tiff']))
         .toList();
@@ -212,43 +279,51 @@ class _UploadScreenState extends State<UploadScreen> {
     }
 
     if (tiffs.length == picked.length) {
-      if (tiffs.any((f) => f.size > 50 * 1024 * 1024)) {
-        final previous = _source;
-        setState(() {
-          _source = null;
-          _fileName = null;
-          _uploadError = 'Each frame must be 50 MB or smaller.';
-        });
-        await previous?.close();
-        return;
-      }
-      // Bundled here so the backend keeps one intake shape. The names travel
-      // unchanged; their numbering is what marks the gaps to fill.
-      final bundle = await bundleFrames([
-        for (final f in tiffs) (name: f.name, bytes: await _bytesOf(f)),
-      ]);
-
-      if (!mounted) return;
-
-      final previous = _source;
       setState(() {
-        _source = BytesArchiveSource(bundle.bytes, filename: bundle.filename);
-        _fileName = bundle.filename;
+        _bundling = true;
         _uploadError = null;
       });
-      await previous?.close();
+      try {
+        final rawFrames = <({String name, Uint8List bytes})>[
+          for (final f in tiffs) (name: f.name, bytes: await _bytesOf(f)),
+        ];
+        final bundle = await compute(_bundleFramesWorker, rawFrames);
+
+        if (!mounted) return;
+
+        final previous = _source;
+        setState(() {
+          _bundling = false;
+          _source = BytesArchiveSource(bundle.bytes, filename: bundle.filename);
+          _fileName = bundle.filename;
+          _uploadError = null;
+        });
+        await previous?.close();
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _bundling = false;
+          _uploadError = LocaleProvider.tr(
+            context,
+            id: 'Gagal menyiapkan berkas TIFF: $e',
+            en: 'Failed to prepare TIFF files: $e',
+            listen: false,
+          );
+        });
+      }
       return;
     }
 
     final previous = _source;
     setState(() {
-      // Cleared, so a previously chosen archive cannot be uploaded by
-      // accident while this error is on screen.
       _source = null;
       _fileName = null;
-      _uploadError =
-          'Choose one .zip archive, or one or more numbered .tif frames — '
-          'not a mixture.';
+      _uploadError = LocaleProvider.tr(
+        context,
+        id: 'Pilih satu arsip .zip, atau satu atau lebih berkas .tif bernomor (bukan campuran format).',
+        en: 'Select one .zip archive, or one or more numbered .tif files (not mixed formats).',
+        listen: false,
+      );
     });
     await previous?.close();
   }
@@ -269,9 +344,6 @@ class _UploadScreenState extends State<UploadScreen> {
       final frames = await _service.frames(id);
       if (mounted) setState(() => _uploadedFrames = frames);
     } on ApiException {
-      // A preview that will not load is not a reason to block the analysis.
-      // The frames are on the server either way, and the button below still
-      // works.
       if (mounted) setState(() => _uploadedFrames = const []);
     }
   }
@@ -317,31 +389,30 @@ class _UploadScreenState extends State<UploadScreen> {
     }
   }
 
-  /// Throw the upload away without running it.
-  ///
-  /// Without this the only way out of a wrong file is to leave it hanging
-  /// until it expires, and picking the wrong folder must not mean being made
-  /// to analyse it.
   Future<void> _discardUpload() async {
     final prediction = _uploaded;
     if (prediction == null) return;
 
+    final isId = LocaleProvider.isIndonesian(context, listen: false);
     final confirmed = await showAppAlertDialog<bool>(
       context: context,
-      title: 'Discard upload',
-      content: const Text(
-        'The frames you just uploaded will be deleted and nothing will be '
-        'analysed.',
+      title: isId ? 'Batalkan Unggahan' : 'Discard Upload',
+      content: Text(
+        isId
+            ? 'Frame yang baru saja diunggah akan dihapus dan tidak akan dianalisis.'
+            : 'The uploaded frames will be removed and will not be analyzed.',
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('KEEP'),
+          child: Text(isId ? 'Pertahankan' : 'Keep'),
         ),
         ElevatedButton(
           onPressed: () => Navigator.pop(context, true),
-          style: ElevatedButton.styleFrom(backgroundColor: AppTheme.error),
-          child: const Text('DISCARD'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.crimsonAccent,
+          ),
+          child: Text(isId ? 'Hapus' : 'Delete'),
         ),
       ],
     );
@@ -351,8 +422,7 @@ class _UploadScreenState extends State<UploadScreen> {
     try {
       await _service.delete(prediction.id);
     } on ApiException {
-      // Already gone, or the network went. Either way the screen should not
-      // keep offering to analyse something the user has finished with.
+      // Best effort cleanup.
     }
 
     if (!mounted) return;
@@ -370,32 +440,52 @@ class _UploadScreenState extends State<UploadScreen> {
     if (source == null) return;
     if (!resuming && model == null) return;
 
+    final cancelToken = CancelToken();
+    _startUploadClock();
     setState(() {
       _uploading = true;
       _progress = 0;
+      _resumeBaseProgress = resuming ? null : 0.0;
       _uploadError = null;
+      _uploadCancelToken = cancelToken;
     });
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    }
 
     try {
       final uploaded = resuming && pending != null
           ? await _service.resume(
               pending: pending,
               source: source,
+              cancelToken: cancelToken,
               onProgress: (p) {
-                if (mounted) setState(() => _progress = p);
+                if (mounted) {
+                  setState(() {
+                    _resumeBaseProgress ??= p;
+                    _progress = p;
+                  });
+                }
               },
             )
           : await _service.upload(
               source: source,
               modelId: model!.id,
+              cancelToken: cancelToken,
               onProgress: (p) {
                 if (mounted) setState(() => _progress = p);
               },
             );
 
+      _stopUploadClock();
       if (!mounted) return;
       setState(() {
         _uploading = false;
+        _uploadCancelToken = null;
         _source = null;
         _fileName = null;
         _progress = 0;
@@ -404,42 +494,39 @@ class _UploadScreenState extends State<UploadScreen> {
       });
       await source.close();
 
-      // Nothing is queued yet. The frames are fetched so they can be looked
-      // at before a GPU slot is spent on them.
       await _loadUploadedFrames(uploaded.id);
     } on ApiException catch (e) {
+      _stopUploadClock();
       if (!mounted) return;
       setState(() {
         _uploading = false;
+        _uploadCancelToken = null;
         _uploadError = e.message;
       });
 
-      // The service keeps the session when the failure looked like network
-      // trouble, so re-reading it tells the user whether resuming is on offer.
       await _loadPending();
     } catch (e) {
+      _stopUploadClock();
       if (!mounted) return;
       setState(() {
         _uploading = false;
-        _uploadError = 'Could not read the selected archive: $e';
+        _uploadCancelToken = null;
+        _uploadError = LocaleProvider.tr(
+          context,
+          id: 'Tidak dapat membaca arsip terpilih: $e',
+          en: 'Could not read selected archive: $e',
+          listen: false,
+        );
       });
     }
   }
 
-  /// True when the chosen file is the one the unfinished upload was carrying.
-  ///
-  /// Compared by size here and by MD5 inside the service — this only decides
-  /// what the button says; the service refuses a mismatch outright.
   bool get _isResume =>
       _pending != null && _source?.length == _pending!.totalSize;
 
   bool get _canSubmit {
-    if (_uploading || _source == null) return false;
-
-    // Resuming needs no model: the session already carries the one chosen when
-    // the upload was started.
+    if (_uploading || _bundling || _source == null) return false;
     if (_isResume) return true;
-
     return _selectedModel != null && _selectedModel!.isAvailable;
   }
 
@@ -447,12 +534,15 @@ class _UploadScreenState extends State<UploadScreen> {
       '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 
   Widget _buildResumeBanner(BuildContext context, PendingUpload pending) {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppTheme.warningLight,
-        border: Border.all(color: AppTheme.warning),
+        color: AppColors.statusWarningLight,
+        borderRadius: AppRadius.cardBorder,
+        border: Border.all(color: AppColors.statusWarning),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -460,22 +550,26 @@ class _UploadScreenState extends State<UploadScreen> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Icon(Icons.restore, size: 20, color: AppTheme.warning),
+              const Icon(
+                Icons.restore_rounded,
+                size: 20,
+                color: AppColors.statusWarning,
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Unfinished upload',
-                      style: Theme.of(context).textTheme.titleMedium,
+                      tr('Unggahan Belum Selesai', 'Unfinished Upload'),
+                      style: Theme.of(context).textTheme.titleSmall,
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${pending.filename} (${_mb(pending.totalSize)}) was '
-                      'interrupted. Choose the same file below to continue '
-                      'from where it stopped — the part already sent is still '
-                      'on the server.',
+                      tr(
+                        '${pending.filename} (${_mb(pending.totalSize)}) terhenti sebelumnya. Pilih berkas yang sama di bawah untuk melanjutkan otomatis dari potongan terakhir.',
+                        '${pending.filename} (${_mb(pending.totalSize)}) was interrupted earlier. Select the same file below to automatically resume from the last chunk.',
+                      ),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
@@ -483,13 +577,15 @@ class _UploadScreenState extends State<UploadScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Align(
             alignment: Alignment.centerRight,
             child: TextButton(
               onPressed: _discardPending,
-              style: TextButton.styleFrom(foregroundColor: AppTheme.error),
-              child: const Text('DISCARD IT'),
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.crimsonAccent,
+              ),
+              child: Text(tr('Hapus Sesi Tertunda', 'Discard Pending Session')),
             ),
           ),
         ],
@@ -499,8 +595,13 @@ class _UploadScreenState extends State<UploadScreen> {
 
   @override
   Widget build(BuildContext context) {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+
     if (_loadingModels) {
-      return const LoadingView(message: 'Loading models...');
+      return LoadingView(
+        message: tr('Memuat daftar model AI…', 'Loading AI models…'),
+      );
     }
 
     if (_loadError != null) {
@@ -510,7 +611,13 @@ class _UploadScreenState extends State<UploadScreen> {
     final isNarrow = MediaQuery.of(context).size.width < 600;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.all(isNarrow ? 16 : 24),
+      controller: _scrollController,
+      padding: EdgeInsets.fromLTRB(
+        isNarrow ? 16 : 24,
+        isNarrow ? 16 : 24,
+        isNarrow ? 16 : 24,
+        isNarrow ? 104 : 24,
+      ),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 720),
@@ -518,52 +625,118 @@ class _UploadScreenState extends State<UploadScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'New Analysis',
+                tr('Prediksi Citra Baru', 'New Image Prediction'),
                 style: Theme.of(context).textTheme.headlineMedium,
               ),
               const SizedBox(height: 4),
               Text(
-                'Upload boundary frames and the platform fills the gaps '
-                'between them by recursive interpolation at t=0.5.',
+                tr(
+                  'Unggah arsip .zip atau kumpulan frame .tif tomografi CT untuk diproses pada server GPU BRIN.',
+                  'Upload a .zip archive or numbered .tif CT tomography frames for processing on the BRIN GPU server.',
+                ),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 20),
 
-              if (_pending != null && !_uploading) ...[
-                _buildResumeBanner(context, _pending!),
+              if (_bundling) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.navySoft,
+                    borderRadius: AppRadius.inputBorder,
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
+                  child: Row(
+                    children: [
+                      const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2.2),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          tr(
+                            'Menyiapkan arsip frame TIFF (mode cepat tanpa kompresi)…',
+                            'Preparing TIFF frame archive (fast uncompressed mode)…',
+                          ),
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: AppColors.navyPrimary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
+
+              if (_uploading || _starting) ...[
+                ScanningLaserOverlay(
+                  progress: _starting ? 0.96 : _progress,
+                  activeStep: _starting ? 1 : (_progress >= 0.995 ? 1 : 0),
+                  title: _fileName ?? _uploaded?.displayName ?? 'Dataset CT',
+                  subtitle: _starting
+                      ? tr(
+                          'Mengirim pekerjaan ke antrean inferensi GPU…',
+                          'Submitting job to GPU inference queue…',
+                        )
+                      : (_progress >= 0.995
+                            ? tr(
+                                'Memvalidasi dan mengekstrak arsip di server…',
+                                'Validating and extracting archive on server…',
+                              )
+                            : tr(
+                                'Mengunggah dataset secara terfragmentasi (32 MiB/chunk)…',
+                                'Uploading chunked dataset (32 MiB/chunk)…',
+                              )),
+                  elapsedLabel: _formatClock(_uploadElapsed),
+                  etaLabel: _uploadEtaLabel(context),
+                  detailLabel: _uploadDetailLabel(context),
+                  onCancel: _uploading ? _cancelUpload : null,
+                ),
                 const SizedBox(height: 20),
               ],
 
-              // Availability, polled every ten seconds. The worker session
-              // behind the model expires on its own, and starting an upload
-              // against a model that died four minutes ago wastes the whole
-              // archive.
+              if (_pending != null && !_uploading) ...[
+                _buildResumeBanner(context, _pending!),
+                const SizedBox(height: 18),
+              ],
+
               ModelStatusStrip(
                 onChanged: (models) {
                   if (!mounted) return;
                   setState(() {
                     _models = models;
-                    // Keep the selection, but re-read its availability so the
-                    // START button reflects what the strip just said.
                     final selected = _selectedModel;
-                    if (selected != null) {
-                      _selectedModel = models
-                          .where((m) => m.id == selected.id)
-                          .firstOrNull;
-                    }
+                    _selectedModel = (selected != null
+                            ? models.where((m) => m.id == selected.id).firstOrNull
+                            : null) ??
+                        models.where((m) => m.isAvailable).firstOrNull ??
+                        models.firstOrNull;
                   });
                 },
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
 
               const _RequirementsCard(),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
 
               Row(
                 children: [
-                  Expanded(child: _section(context, '1. Choose a model')),
+                  Expanded(
+                    child: _section(
+                      context,
+                      tr('1. Pilih Model AI', '1. Select AI Model'),
+                    ),
+                  ),
                   IconButton(
-                    tooltip: 'Refresh model status',
+                    tooltip: tr(
+                      'Segarkan status model',
+                      'Refresh model status',
+                    ),
                     onPressed: _refreshingModels ? null : _refreshModels,
                     icon: _refreshingModels
                         ? const SizedBox(
@@ -571,51 +744,56 @@ class _UploadScreenState extends State<UploadScreen> {
                             height: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.refresh, size: 20),
+                        : const Icon(Icons.refresh_rounded, size: 20),
                   ),
                 ],
               ),
               const SizedBox(height: 8),
               _buildModelPicker(context),
-              const SizedBox(height: 24),
+              const SizedBox(height: 20),
 
-              _section(context, '2. Choose your frames'),
+              _section(
+                context,
+                tr('2. Pilih Dataset Citra', '2. Select Image Dataset'),
+              ),
               const SizedBox(height: 8),
               _buildFilePicker(context),
-              const SizedBox(height: 24),
-
-              if (_uploading) ...[
-                _buildProgress(context),
-                const SizedBox(height: 16),
-              ],
+              const SizedBox(height: 20),
 
               if (_uploadError != null) ...[
                 Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: AppTheme.errorLight,
-                    border: Border.all(color: AppTheme.error),
+                    color: AppColors.statusErrorLight,
+                    borderRadius: AppRadius.inputBorder,
+                    border: Border.all(
+                      color: AppColors.statusError.withValues(alpha: 0.5),
+                    ),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Icon(
-                        Icons.error_outline,
-                        color: AppTheme.error,
+                        Icons.error_outline_rounded,
+                        color: AppColors.statusError,
                         size: 20,
                       ),
                       const SizedBox(width: 10),
-                      Expanded(child: Text(_uploadError!)),
+                      Expanded(
+                        child: Text(
+                          _uploadError!,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: AppColors.statusError,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 16),
               ],
 
-              // Once bytes have landed the screen stops being an upload form
-              // and becomes a confirmation: look at what arrived, then commit
-              // it to a GPU slot.
               if (_uploaded != null) ...[
                 _buildUploadedPanel(context),
                 const SizedBox(height: 16),
@@ -623,28 +801,39 @@ class _UploadScreenState extends State<UploadScreen> {
 
               SizedBox(
                 width: double.infinity,
-                child: ElevatedButton.icon(
-                  onPressed: (_canSubmit && _uploaded == null)
+                child: ScaleTapButton(
+                  onTap: (_canSubmit && _uploaded == null)
                       ? () => _submit(resuming: _isResume)
                       : null,
-                  icon: Icon(
-                    _isResume ? Icons.play_circle_outline : Icons.play_arrow,
-                    size: 18,
-                  ),
-                  label: Text(
-                    _uploading
-                        ? 'UPLOADING...'
-                        : (_isResume ? 'CONTINUE UPLOAD' : 'UPLOAD FRAMES'),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 18),
+                  child: ElevatedButton.icon(
+                    onPressed: (_canSubmit && _uploaded == null)
+                        ? () => _submit(resuming: _isResume)
+                        : null,
+                    icon: Icon(
+                      _isResume
+                          ? Icons.play_circle_outline_rounded
+                          : Icons.cloud_upload_outlined,
+                      size: 19,
+                    ),
+                    label: Text(
+                      _uploading
+                          ? tr('Sedang Mengunggah…', 'Uploading…')
+                          : (_isResume
+                                ? tr('Lanjutkan Unggahan', 'Resume Upload')
+                                : tr('Unggah Dataset Citra', 'Upload Image Dataset')),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 17),
+                    ),
                   ),
                 ),
               ),
               const SizedBox(height: 12),
               Text(
-                'Results are deleted automatically 24 hours after they are '
-                'generated. Download them before then.',
+                tr(
+                  'Hasil prediksi otomatis dihapus setelah 24 jam. Unduh arsip hasil Anda sebelum batas waktu tersebut.',
+                  'Prediction outputs are automatically deleted after 24 hours. Download your archive before expiry.',
+                ),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -663,11 +852,16 @@ class _UploadScreenState extends State<UploadScreen> {
         width: double.infinity,
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: AppTheme.warningLight,
-          border: Border.all(color: AppTheme.warning),
+          color: AppColors.statusWarningLight,
+          borderRadius: AppRadius.cardBorder,
+          border: Border.all(color: AppColors.statusWarning),
         ),
-        child: const Text(
-          'No active model is registered. Ask an administrator to add one.',
+        child: Text(
+          LocaleProvider.tr(
+            context,
+            id: 'Belum ada model aktif terdaftar. Hubungi Administrator BRIN.',
+            en: 'No active models registered yet. Contact the BRIN Administrator.',
+          ),
         ),
       );
     }
@@ -689,70 +883,85 @@ class _UploadScreenState extends State<UploadScreen> {
   Widget _buildFilePicker(BuildContext context) {
     final hasFile = _source != null;
 
-    return InkWell(
+    return ScaleTapButton(
       onTap: _uploading ? null : _pickFile,
+      borderRadius: AppRadius.cardBorder,
       child: Container(
         width: double.infinity,
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: hasFile ? AppTheme.successLight : AppTheme.surface,
+          color: hasFile
+              ? AppColors.statusSuccessLight.withValues(alpha: 0.45)
+              : AppColors.viewerDark,
+          borderRadius: AppRadius.cardBorder,
           border: Border.all(
-            color: hasFile ? AppTheme.success : AppTheme.borderDark,
+            color: hasFile ? AppColors.statusSuccess : AppColors.navySurface,
+            width: 1.4,
           ),
         ),
         child: Column(
           children: [
-            Icon(
-              hasFile ? Icons.check_circle_outline : Icons.upload_file_outlined,
-              size: 36,
-              color: hasFile ? AppTheme.success : AppTheme.textMuted,
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: hasFile
+                    ? AppColors.statusSuccess.withValues(alpha: 0.16)
+                    : Colors.white.withValues(alpha: 0.08),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                hasFile
+                    ? Icons.check_circle_outline_rounded
+                    : Icons.upload_file_rounded,
+                size: 32,
+                color: hasFile ? AppColors.statusSuccess : Colors.white,
+              ),
             ),
             const SizedBox(height: 12),
             Text(
-              hasFile ? _fileName! : 'Tap to choose your frames',
+              hasFile
+                  ? _fileName!
+                  : LocaleProvider.tr(
+                      context,
+                      id: 'Ketuk untuk Memilih Dataset Citra',
+                      en: 'Tap to Choose Image Dataset',
+                    ),
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleMedium,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: hasFile ? AppColors.textPrimary : Colors.white,
+              ),
             ),
             const SizedBox(height: 4),
             Text(
               hasFile
                   ? _formatBytes(_source!.length)
-                  : 'A .zip archive, or several numbered .tif frames',
-              style: Theme.of(context).textTheme.bodySmall,
+                  : LocaleProvider.tr(
+                      context,
+                      id: 'Satu arsip .zip atau beberapa frame .tif bernomor',
+                      en: 'One .zip archive or multiple numbered .tif frames',
+                    ),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: hasFile
+                    ? AppColors.textMuted
+                    : Colors.white.withValues(alpha: 0.72),
+              ),
             ),
             if (hasFile && !_uploading) ...[
               const SizedBox(height: 8),
               TextButton(
                 onPressed: _pickFile,
-                child: const Text('CHOOSE A DIFFERENT FILE'),
+                child: Text(
+                  LocaleProvider.tr(
+                    context,
+                    id: 'Ganti Berkas',
+                    en: 'Change File',
+                  ),
+                ),
               ),
             ],
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildProgress(BuildContext context) {
-    final percent = (_progress * 100).clamp(0, 100).toStringAsFixed(0);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text('Uploading', style: Theme.of(context).textTheme.bodySmall),
-            Text('$percent%', style: Theme.of(context).textTheme.labelLarge),
-          ],
-        ),
-        const SizedBox(height: 6),
-        LinearProgressIndicator(
-          value: _progress == 0 ? null : _progress,
-          minHeight: 6,
-          backgroundColor: AppTheme.border,
-        ),
-      ],
     );
   }
 
@@ -765,17 +974,19 @@ class _UploadScreenState extends State<UploadScreen> {
     return '${(bytes / 1073741824).toStringAsFixed(2)} GB';
   }
 
-  /// Shown between the upload landing and the analysis starting.
   Widget _buildUploadedPanel(BuildContext context) {
     final prediction = _uploaded!;
     final count = _uploadedFrames.length;
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
 
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppTheme.successLight,
-        border: Border.all(color: AppTheme.success),
+        color: AppColors.statusSuccessLight.withValues(alpha: 0.55),
+        borderRadius: AppRadius.cardBorder,
+        border: Border.all(color: AppColors.statusSuccess),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -783,23 +994,28 @@ class _UploadScreenState extends State<UploadScreen> {
           Row(
             children: [
               const Icon(
-                Icons.check_circle_outline,
-                color: AppTheme.success,
+                Icons.check_circle_outline_rounded,
+                color: AppColors.statusSuccess,
                 size: 20,
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  '${prediction.inputFilesCount} frame(s) uploaded',
-                  style: Theme.of(context).textTheme.titleMedium,
+                  tr(
+                    '${prediction.inputFilesCount} frame berhasil diunggah',
+                    '${prediction.inputFilesCount} frames uploaded',
+                  ),
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
             ],
           ),
           const SizedBox(height: 6),
           Text(
-            'Nothing is running yet. Look through the frames, then start the '
-            'analysis when they are the ones you meant to send.',
+            tr(
+              'Dataset belum diproses di GPU. Anda dapat meninjau frame terlebih dahulu lalu tekan Mulai Prediksi.',
+              'Dataset has not started on GPU yet. Preview the frames first, then tap Start Prediction.',
+            ),
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 12),
@@ -807,32 +1023,43 @@ class _UploadScreenState extends State<UploadScreen> {
             OutlinedButton.icon(
               onPressed: _openUploadedPreview,
               icon: const Icon(Icons.image_outlined, size: 18),
-              label: Text('PREVIEW $count FRAME(S)'),
+              label: Text(
+                tr('Pratinjau $count Frame', 'Preview $count Frames'),
+              ),
             ),
           const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: _starting ? null : _startAnalysis,
-                  icon: _starting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(Icons.play_arrow, size: 18),
-                  label: Text(_starting ? 'STARTING...' : 'START ANALYSIS'),
+                child: ScaleTapButton(
+                  onTap: _starting ? null : _startAnalysis,
+                  child: ElevatedButton.icon(
+                    onPressed: _starting ? null : _startAnalysis,
+                    icon: _starting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.play_arrow_rounded, size: 19),
+                    label: Text(
+                      _starting
+                          ? tr('Memulai…', 'Starting…')
+                          : tr('Mulai Prediksi', 'Start Prediction'),
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
               TextButton(
                 onPressed: _starting ? null : _discardUpload,
-                style: TextButton.styleFrom(foregroundColor: AppTheme.error),
-                child: const Text('DISCARD'),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.crimsonAccent,
+                ),
+                child: Text(tr('Buang', 'Discard')),
               ),
             ],
           ),
@@ -842,49 +1069,64 @@ class _UploadScreenState extends State<UploadScreen> {
   }
 }
 
-/// What the archive has to contain. Stated up front, because every one of
-/// these is a rejection the user would otherwise hit after uploading.
 class _RequirementsCard extends StatelessWidget {
   const _RequirementsCard();
 
   @override
   Widget build(BuildContext context) {
-    const rules = [
-      'A .zip archive containing .tif or .tiff frames',
-      'At least two frames',
-      'Frame numbers in the filenames, e.g. frame_001.tif',
-      'A gap between those numbers — 001 and 005 generates 002, 003 and 004',
-      'Up to 50 MB per frame, and at most 200 generated frames per job',
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+    final rules = [
+      tr(
+        'Arsip .zip berisi citra .tif / .tiff, atau pilih beberapa frame .tif langsung',
+        'A .zip archive of .tif / .tiff images, or select multiple .tif frames directly',
+      ),
+      tr(
+        'Minimal dua frame bernomor berurutan (mis. frame_001.tif dan frame_005.tif)',
+        'At least two numbered frames (e.g. frame_001.tif and frame_005.tif)',
+      ),
+      tr(
+        'Tanpa batas ukuran berkas tetap (chunk 32 MiB otomatis mendukung resume)',
+        'No fixed file size cap (32 MiB resumable chunks)',
+      ),
     ];
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppTheme.accentLight,
-        border: Border.all(color: AppTheme.accent),
+        color: AppColors.navySoft,
+        borderRadius: AppRadius.cardBorder,
+        border: Border.all(color: AppColors.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.checklist, size: 18, color: AppTheme.accent),
+              const Icon(
+                Icons.checklist_rounded,
+                size: 18,
+                color: AppColors.navyPrimary,
+              ),
               const SizedBox(width: 8),
               Text(
-                'Before you upload',
-                style: Theme.of(context).textTheme.titleMedium,
+                tr('Ketentuan Dataset', 'Dataset Requirements'),
+                style: Theme.of(context).textTheme.titleSmall,
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           for (final rule in rules)
             Padding(
-              padding: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.only(bottom: 5),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('•  '),
+                  const Text(
+                    '•  ',
+                    style: TextStyle(color: AppColors.crimsonAccent),
+                  ),
                   Expanded(
                     child: Text(
                       rule,
@@ -907,19 +1149,10 @@ class _ModelOption extends StatelessWidget {
 
   const _ModelOption({required this.model, required this.selected, this.onTap});
 
-  /// The colour of health, not of brand.
-  ///
-  /// This used to be `selected ? AppTheme.primary : AppTheme.border`, and
-  /// AppTheme.primary is BRIN red — so choosing a healthy model drew a red
-  /// frame around it, in the same red the strip above uses for "offline".
-  /// Selection and status were being said in one language, and status lost.
-  ///
-  /// Health owns the colour now; selection is carried by the border's weight
-  /// and the radio button, which were already there and never ambiguous.
   Color get _statusColor {
-    if (model.isOnline) return AppTheme.success;
-    if (model.isAvailable) return AppTheme.warning;
-    return AppTheme.error;
+    if (model.isOnline) return AppColors.statusSuccess;
+    if (model.isAvailable) return AppColors.statusWarning;
+    return AppColors.crimsonAccent;
   }
 
   @override
@@ -928,28 +1161,32 @@ class _ModelOption extends StatelessWidget {
     final status = _statusColor;
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 10),
       child: InkWell(
+        borderRadius: AppRadius.cardBorder,
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(15),
           decoration: BoxDecoration(
-            color: selected ? status.withValues(alpha: 0.06) : AppTheme.surface,
+            color: selected
+                ? status.withValues(alpha: 0.06)
+                : AppColors.surfaceCard,
+            borderRadius: AppRadius.cardBorder,
             border: Border.all(
-              color: selected ? status : status.withValues(alpha: 0.35),
-              width: selected ? 2 : 1,
+              color: selected ? status : AppColors.borderSubtle,
+              width: selected ? 1.8 : 1,
             ),
           ),
           child: Row(
             children: [
               Icon(
                 selected
-                    ? Icons.radio_button_checked
-                    : Icons.radio_button_unchecked,
-                size: 18,
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                size: 19,
                 color: disabled
-                    ? AppTheme.borderDark
-                    : (selected ? status : AppTheme.textMuted),
+                    ? AppColors.borderStrong
+                    : (selected ? status : AppColors.textMuted),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -958,51 +1195,51 @@ class _ModelOption extends StatelessWidget {
                   children: [
                     Text(
                       model.label,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: disabled ? AppTheme.textMuted : null,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        color: disabled ? AppColors.textMuted : null,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
                     if (model.accuracy != null)
                       Text(
-                        'Accuracy ${model.accuracy!.toStringAsFixed(1)}%',
-                        style: Theme.of(context).textTheme.bodySmall,
+                        '${LocaleProvider.tr(context, id: 'Akurasi', en: 'Accuracy')} ${model.accuracy!.toStringAsFixed(1)}%',
+                        style: AppTextStyles.tabular(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.textMuted,
+                        ),
                       ),
-                    // Anything short of healthy gets a sentence. For a slow
-                    // worker that is not a refusal — it is selectable, and
-                    // this says why it will feel sluggish before anyone
-                    // presses the button and wonders.
                     if (!model.isOnline) ...[
                       const SizedBox(height: 4),
                       Text(
                         modelStatusMessage(model.healthCheckReason),
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: model.isAvailable
-                              ? AppTheme.warning
-                              : AppTheme.error,
+                              ? AppColors.statusWarning
+                              : AppColors.crimsonAccent,
                         ),
                       ),
                     ],
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                color: model.isOnline
-                    ? AppTheme.successLight
-                    : (model.isAvailable
-                          ? AppTheme.warningLight
-                          : AppTheme.errorLight),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: model.isOnline
+                      ? AppColors.statusSuccessLight
+                      : (model.isAvailable
+                            ? AppColors.statusWarningLight
+                            : AppColors.crimsonSoft),
+                  borderRadius: AppRadius.pillBorder,
+                ),
                 child: Text(
                   modelStatusLabel(model.status),
                   style: TextStyle(
                     fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: model.isOnline
-                        ? AppTheme.success
-                        : (model.isAvailable
-                              ? AppTheme.warning
-                              : AppTheme.error),
+                    fontWeight: FontWeight.w700,
+                    color: status,
                   ),
                 ),
               ),
@@ -1013,3 +1250,9 @@ class _ModelOption extends StatelessWidget {
     );
   }
 }
+
+/// Top-level entrypoint for [compute] so bundling TIFF frames into an
+/// uncompressed ZIP archive runs off the UI isolate.
+Future<({Uint8List bytes, String filename})> _bundleFramesWorker(
+  List<({String name, Uint8List bytes})> files,
+) => bundleFrames(files);

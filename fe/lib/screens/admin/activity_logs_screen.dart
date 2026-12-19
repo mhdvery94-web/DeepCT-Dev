@@ -8,6 +8,7 @@ import '../../models/user_model.dart';
 import '../../services/activity_service.dart';
 import '../../services/admin_user_service.dart';
 import '../../services/api_client.dart';
+import '../../services/locale_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/file_download.dart';
 import '../../widgets/app_dialog.dart';
@@ -37,6 +38,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
   List<String> _types = [];
 
   bool _isLoading = true;
+  bool _exporting = false;
   String? _error;
 
   int _page = 1;
@@ -101,6 +103,17 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
         _error = e.message;
         _isLoading = false;
       });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = LocaleProvider.tr(
+          context,
+          id: 'Gagal memuat log aktivitas: $e',
+          en: 'Failed to load activity logs: $e',
+          listen: false,
+        );
+        _isLoading = false;
+      });
     }
   }
 
@@ -140,35 +153,59 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
       _dateFrom != null ||
       _dateTo != null;
 
-  /// Export current filtered activity logs to CSV file
+  /// Export ALL pages of the current filtered activity logs (up to 2,000 rows) to CSV.
   Future<void> _exportToCSV() async {
+    if (_exporting) return;
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en, listen: false);
     if (_logs.isEmpty) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No data to export'),
-          duration: Duration(seconds: 2),
+        SnackBar(
+          content: Text(tr('Tidak ada data untuk diekspor', 'No data to export')),
+          duration: const Duration(seconds: 2),
         ),
       );
       return;
     }
 
+    setState(() => _exporting = true);
     try {
+      final allLogs = <ActivityLog>[];
+      const maxPages = 20;
+      const exportPerPage = 100;
+      final dateFromStr = _dateFrom != null ? _apiDate.format(_dateFrom!) : null;
+      final dateToStr = _dateTo != null ? _apiDate.format(_dateTo!) : null;
+
+      var page = 1;
+      var lastPage = 1;
+      do {
+        final batch = await _service.list(
+          page: page,
+          perPage: exportPerPage,
+          userId: _userFilter,
+          type: _typeFilter,
+          dateFrom: dateFromStr,
+          dateTo: dateToStr,
+        );
+        allLogs.addAll(batch.items);
+        lastPage = batch.pagination.lastPage;
+        page++;
+      } while (page <= lastPage && page <= maxPages);
+
       // Prepare CSV data
-      final List<List<dynamic>> rows = [];
+      final List<List<dynamic>> rows = [
+        [
+          'Timestamp',
+          'User',
+          'Activity Type',
+          'Description',
+          'IP Address',
+          'User Agent',
+        ],
+      ];
 
-      // Header row
-      rows.add([
-        'Timestamp',
-        'User',
-        'Activity Type',
-        'Description',
-        'IP Address',
-        'User Agent',
-      ]);
-
-      // Data rows
-      for (final log in _logs) {
+      for (final log in allLogs) {
         rows.add([
           log.createdAt != null
               ? _display.format(log.createdAt!.toLocal())
@@ -181,21 +218,22 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
         ]);
       }
 
-      // Convert to CSV string
       final csvData = const ListToCsvConverter().convert(rows);
-
-      // Generate filename with timestamp
       final now = DateTime.now();
       final filename =
           'activity_logs_${DateFormat('yyyyMMdd_HHmmss').format(now)}.csv';
 
-      // Browser download on web, a file on disk everywhere else.
       final location = await saveTextFile(filename: filename, content: csvData);
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Exported ${_logs.length} records to $location'),
+          content: Text(
+            tr(
+              'Berhasil mengekspor ${allLogs.length} baris ke $location',
+              'Exported ${allLogs.length} records to $location',
+            ),
+          ),
           duration: const Duration(seconds: 4),
           backgroundColor: AppTheme.success,
         ),
@@ -204,11 +242,13 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Export failed: $e'),
+          content: Text(tr('Ekspor gagal: $e', 'Export failed: $e')),
           duration: const Duration(seconds: 3),
           backgroundColor: AppTheme.error,
         ),
       );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
   }
 
@@ -216,30 +256,41 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isNarrow = MediaQuery.of(context).size.width < 640;
+
     return Padding(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.fromLTRB(
+        isNarrow ? 14 : 24,
+        isNarrow ? 12 : 24,
+        isNarrow ? 14 : 24,
+        isNarrow ? 16 : 24,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildToolbar(),
-          const SizedBox(height: 16),
+          _buildToolbar(isNarrow: isNarrow),
+          const SizedBox(height: 12),
           Expanded(
             child: Container(
               decoration: BoxDecoration(
-                color: AppTheme.surface,
-                border: Border.all(color: AppTheme.border),
+                color: AppColors.surfaceCard,
+                borderRadius: AppRadius.cardBorder,
+                border: Border.all(color: AppColors.borderSubtle),
               ),
-              child: Column(
-                children: [
-                  Expanded(child: _buildContent()),
-                  PaginationBar(
-                    pagination: _pagination,
-                    onPageChanged: (p) {
-                      _page = p;
-                      _load();
-                    },
-                  ),
-                ],
+              child: ClipRRect(
+                borderRadius: AppRadius.cardBorder,
+                child: Column(
+                  children: [
+                    Expanded(child: _buildContent()),
+                    PaginationBar(
+                      pagination: _pagination,
+                      onPageChanged: (p) {
+                        _page = p;
+                        _load();
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -248,112 +299,202 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
     );
   }
 
-  Widget _buildToolbar() {
-    return Wrap(
-      spacing: 12,
-      runSpacing: 12,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        // Filter by user
-        _Dropdown<int?>(
-          width: 200,
-          hint: 'All users',
-          value: _userFilter,
-          items: [
-            const DropdownMenuItem<int?>(value: null, child: Text('All users')),
-            ..._users.map(
-              (u) => DropdownMenuItem<int?>(
-                value: u.id,
-                child: Text(u.name, overflow: TextOverflow.ellipsis),
-              ),
-            ),
-          ],
-          onChanged: (v) {
-            setState(() {
-              _userFilter = v;
-              _page = 1;
-            });
-            _load();
-          },
-        ),
+  Widget _buildToolbar({required bool isNarrow}) {
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+    final allUsers = tr('Semua pengguna', 'All users');
+    final allTypes = tr('Semua tipe', 'All types');
 
-        // Filter by activity type
-        _Dropdown<String?>(
-          width: 200,
-          hint: 'All types',
-          value: _typeFilter,
-          items: [
-            const DropdownMenuItem<String?>(
-              value: null,
-              child: Text('All types'),
-            ),
-            ..._types.map(
-              (t) => DropdownMenuItem<String?>(
-                value: t,
-                child: Text(_titleCase(t), overflow: TextOverflow.ellipsis),
-              ),
-            ),
-          ],
-          onChanged: (v) {
-            setState(() {
-              _typeFilter = v;
-              _page = 1;
-            });
-            _load();
-          },
-        ),
-
-        OutlinedButton.icon(
-          onPressed: _pickDateRange,
-          icon: const Icon(Icons.date_range, size: 16),
-          label: Text(
-            _dateFrom != null && _dateTo != null
-                ? '${_apiDate.format(_dateFrom!)} - ${_apiDate.format(_dateTo!)}'
-                : 'DATE RANGE',
+    final userDropdown = _Dropdown<int?>(
+      width: isNarrow ? null : 200,
+      hint: allUsers,
+      value: _userFilter,
+      items: [
+        DropdownMenuItem<int?>(value: null, child: Text(allUsers)),
+        ..._users.map(
+          (u) => DropdownMenuItem<int?>(
+            value: u.id,
+            child: Text(u.name, overflow: TextOverflow.ellipsis),
           ),
         ),
+      ],
+      onChanged: (v) {
+        setState(() {
+          _userFilter = v;
+          _page = 1;
+        });
+        _load();
+      },
+    );
 
+    final typeDropdown = _Dropdown<String?>(
+      width: isNarrow ? null : 200,
+      hint: allTypes,
+      value: _typeFilter,
+      items: [
+        DropdownMenuItem<String?>(
+          value: null,
+          child: Text(allTypes),
+        ),
+        ..._types.map(
+          (t) => DropdownMenuItem<String?>(
+            value: t,
+            child: Text(_titleCase(t), overflow: TextOverflow.ellipsis),
+          ),
+        ),
+      ],
+      onChanged: (v) {
+        setState(() {
+          _typeFilter = v;
+          _page = 1;
+        });
+        _load();
+      },
+    );
+
+    final compactOutline = OutlinedButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      minimumSize: const Size(0, 38),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+
+    final dateBtn = OutlinedButton.icon(
+      onPressed: _pickDateRange,
+      style: compactOutline,
+      icon: const Icon(Icons.date_range, size: 15),
+      label: Text(
+        _dateFrom != null && _dateTo != null
+            ? '${_apiDate.format(_dateFrom!)} - ${_apiDate.format(_dateTo!)}'
+            : tr('Tanggal', 'Date Range'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 12.5),
+      ),
+    );
+
+    final refreshBtn = OutlinedButton.icon(
+      onPressed: _isLoading ? null : _load,
+      style: compactOutline,
+      icon: const Icon(Icons.refresh, size: 15),
+      label: Text(
+        LocaleProvider.of(context, 'common.refresh'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 12.5),
+      ),
+    );
+
+    final exportBtn = ElevatedButton.icon(
+      onPressed: _isLoading || _exporting || _logs.isEmpty ? null : _exportToCSV,
+      icon: _exporting
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+            )
+          : const Icon(Icons.download, size: 15),
+      label: Text(
+        tr('Ekspor CSV', 'Export CSV'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 12.5),
+      ),
+      style: ElevatedButton.styleFrom(
+        backgroundColor: AppTheme.success,
+        foregroundColor: Colors.white,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        minimumSize: const Size(0, 38),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    );
+
+    if (isNarrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: userDropdown),
+              const SizedBox(width: 8),
+              Expanded(child: typeDropdown),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: dateBtn),
+              const SizedBox(width: 6),
+              Expanded(child: refreshBtn),
+              const SizedBox(width: 6),
+              Expanded(child: exportBtn),
+            ],
+          ),
+          if (_hasFilters)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: _resetFilters,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.filter_alt_off, size: 15),
+                label: Text(tr('Reset filter', 'Clear filters')),
+              ),
+            ),
+        ],
+      );
+    }
+
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        userDropdown,
+        typeDropdown,
+        dateBtn,
         if (_hasFilters)
           TextButton.icon(
             onPressed: _resetFilters,
             icon: const Icon(Icons.filter_alt_off, size: 16),
-            label: const Text('CLEAR'),
+            label: Text(tr('RESET', 'CLEAR')),
           ),
-
-        OutlinedButton.icon(
-          onPressed: _isLoading ? null : _load,
-          icon: const Icon(Icons.refresh, size: 16),
-          label: const Text('REFRESH'),
-        ),
-
-        ElevatedButton.icon(
-          onPressed: _isLoading || _logs.isEmpty ? null : _exportToCSV,
-          icon: const Icon(Icons.download, size: 16),
-          label: const Text('EXPORT CSV'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppTheme.success,
-            foregroundColor: Colors.white,
-          ),
-        ),
+        refreshBtn,
+        exportBtn,
       ],
     );
   }
 
   Widget _buildContent() {
-    if (_isLoading) return const LoadingView(message: 'Loading activity...');
+    String tr(String id, String en) =>
+        LocaleProvider.tr(context, id: id, en: en);
+    if (_isLoading) {
+      return LoadingView(
+        message: tr('Memuat log aktivitas…', 'Loading activity...'),
+      );
+    }
     if (_error != null) return ErrorView(message: _error!, onRetry: _load);
     if (_logs.isEmpty) {
-      return const EmptyView(
-        message: 'No activity recorded for the selected filters.',
+      return EmptyView(
+        message: tr(
+          'Tidak ada aktivitas yang cocok dengan filter terpilih.',
+          'No activity recorded for the selected filters.',
+        ),
         icon: Icons.history,
       );
     }
 
-    return ListView.separated(
-      padding: EdgeInsets.zero,
-      itemCount: _logs.length,
-      separatorBuilder: (_, _) => const Divider(height: 1),
-      itemBuilder: (context, index) => _buildRow(_logs[index]),
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.zero,
+        itemCount: _logs.length,
+        separatorBuilder: (_, _) => const Divider(height: 1),
+        itemBuilder: (context, index) => _buildRow(_logs[index]),
+      ),
     );
   }
 
@@ -395,24 +536,31 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                       bordered: false,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      log.actorLabel,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
+                    Flexible(
+                      child: Text(
+                        log.actorLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13.5,
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
                         vertical: 2,
                       ),
-                      color: AppTheme.background,
+                      decoration: BoxDecoration(
+                        color: AppColors.canvasLight,
+                        borderRadius: AppRadius.pillBorder,
+                      ),
                       child: Text(
                         log.typeLabel,
                         style: const TextStyle(
-                          fontSize: 11,
+                          fontSize: 10.5,
                           fontWeight: FontWeight.w600,
                           color: AppTheme.textMuted,
                         ),
@@ -449,7 +597,11 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
           ),
           if (log.metadata != null && log.metadata!.isNotEmpty)
             IconButton(
-              tooltip: 'View details',
+              tooltip: LocaleProvider.tr(
+                context,
+                id: 'Lihat detail',
+                en: 'View details',
+              ),
               icon: const Icon(Icons.data_object, size: 16),
               onPressed: () => _showMetadata(log),
             ),
@@ -510,7 +662,10 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
       actions: [
         ElevatedButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('CLOSE'),
+          child: Text(
+            LocaleProvider.of(context, 'common.close', listen: false)
+                .toUpperCase(),
+          ),
         ),
       ],
     );
@@ -557,14 +712,14 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
 
 /// Bordered dropdown matching the flat BRIN input styling.
 class _Dropdown<T> extends StatelessWidget {
-  final double width;
+  final double? width;
   final String hint;
   final T value;
   final List<DropdownMenuItem<T>> items;
   final ValueChanged<T> onChanged;
 
   const _Dropdown({
-    required this.width,
+    this.width,
     required this.hint,
     required this.value,
     required this.items,
@@ -575,18 +730,22 @@ class _Dropdown<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       width: width,
-      height: 48,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      height: 40,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: AppTheme.surface,
-        border: Border.all(color: AppTheme.textMuted),
+        color: AppColors.surfaceCard,
+        borderRadius: AppRadius.inputBorder,
+        border: Border.all(color: AppColors.borderStrong),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<T>(
           value: value,
           isExpanded: true,
-          hint: Text(hint, style: const TextStyle(fontSize: 14)),
-          borderRadius: BorderRadius.zero,
+          hint: Text(
+            hint,
+            style: const TextStyle(fontSize: 13),
+            overflow: TextOverflow.ellipsis,
+          ),
           items: items,
           onChanged: (v) => onChanged(v as T),
         ),

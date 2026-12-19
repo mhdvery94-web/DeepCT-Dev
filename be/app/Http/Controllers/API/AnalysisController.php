@@ -29,14 +29,16 @@ class AnalysisController extends Controller
      */
     public function store(Request $request)
     {
+        @set_time_limit(0);
         $request->validate([
-            'file' => 'required|file|mimes:zip|max:2097152', // Max 2GB
+            'file' => 'required|file|mimes:zip', // Unlimited; guarded dynamically by StorageGuard
             'model_id' => 'required|exists:models,id',
         ]);
 
         $user = $request->user();
         $model = Model::findOrFail($request->model_id);
         $uploaded = $request->file('file');
+        $uploadedPath = $uploaded ? $uploaded->getRealPath() : false;
 
         try {
             // Extraction, validation, record creation and dispatch are shared
@@ -44,7 +46,7 @@ class AnalysisController extends Controller
             $prediction = $this->intake->fromZip(
                 $user,
                 $model,
-                $uploaded->getRealPath(),
+                $uploadedPath,
                 $request->ip(),
                 $request->userAgent(),
                 $uploaded->getClientOriginalName()
@@ -59,6 +61,17 @@ class AnalysisController extends Controller
                 'success' => false,
                 'message' => 'Failed to process upload: ' . $e->getMessage(),
             ], 500);
+        } finally {
+            // Under long-lived Laravel Octane/RoadRunner workers, Symfony/PSR-7
+            // multipart temp files (/tmp/symfony*) are not removed automatically.
+            if (
+                is_string($uploadedPath)
+                && $uploadedPath !== ''
+                && str_starts_with(basename($uploadedPath), 'symfony')
+                && is_file($uploadedPath)
+            ) {
+                @unlink($uploadedPath);
+            }
         }
 
         return response()->json([
@@ -150,28 +163,45 @@ class AnalysisController extends Controller
     {
         $pending = array_filter($records, fn ($r) => $r->status === 'pending');
 
-        if ($pending === []) {
-            return array_map(fn ($r) => $r->toArray(), $records);
+        $positions = [];
+        $perJob = 0;
+        if ($pending !== []) {
+            // Everyone's jobs, not just this user's: a position that counted only
+            // your own would say "1" while five other people were ahead of you.
+            // The administrator's queue screen reads the same ordering from the
+            // same place, so the two can never disagree.
+            $board = app(QueueBoard::class);
+            $positions = $board->positions();
+            $perJob = $board->minutesPerJob();
         }
 
-        // Everyone's jobs, not just this user's: a position that counted only
-        // your own would say "1" while five other people were ahead of you.
-        // The administrator's queue screen reads the same ordering from the
-        // same place, so the two can never disagree.
-        $board = app(QueueBoard::class);
-        $positions = $board->positions();
-        $perJob = $board->minutesPerJob();
-
         return array_map(function ($record) use ($positions, $perJob) {
-            $row = $record->toArray();
+            $row = $record->makeHidden(['frame_provenance', 'interpolated_frames', 'validation'])->toArray();
 
             if ($record->status === 'pending' && isset($positions[$record->id])) {
                 $row['queue_position'] = $positions[$record->id];
                 $row['estimated_wait_minutes'] = $positions[$record->id] * $perJob;
             }
 
+            if ($record->status === 'processing') {
+                $row['expected_output_files_count'] = $this->expectedOutputCount($record);
+                $row['processing_started_at'] = $this->processingStartedAt($record);
+            }
+
             return $row;
         }, $records);
+    }
+
+    /** Authoritative processing start timestamp with legacy fallback. */
+    private function processingStartedAt(AnalysisRecord $prediction): string
+    {
+        if ($prediction->processing_started_at !== null) {
+            return $prediction->processing_started_at->toIso8601String();
+        }
+        $anchor = ($prediction->updated_at ?? now())->copy();
+        $recorded = (int) ($prediction->processing_time_seconds ?? 0);
+
+        return ($recorded > 0 ? $anchor->subSeconds($recorded) : $anchor)->toIso8601String();
     }
 
     /**
@@ -181,7 +211,7 @@ class AnalysisController extends Controller
     public function index(Request $request)
     {
         $user = auth()->user();
-        $perPage = $request->input('per_page', 10);
+        $perPage = max(1, min((int) $request->input('per_page', 10), 100));
         $status = $request->input('status'); // Filter by status
 
         $query = AnalysisRecord::where('user_id', $user->id)
@@ -190,6 +220,14 @@ class AnalysisController extends Controller
 
         if ($status) {
             $query->where('status', $status);
+        }
+
+        if ($search = trim((string) $request->input('search', ''))) {
+            $query->where(function ($q) use ($search) {
+                $q->where('file_name', 'like', "%{$search}%")
+                    ->orWhere('job_id', 'like', "%{$search}%")
+                    ->orWhereHas('model', fn ($m) => $m->where('name', 'like', "%{$search}%"));
+            });
         }
 
         $predictions = $query->paginate($perPage);
@@ -244,6 +282,7 @@ class AnalysisController extends Controller
             'status' => $prediction->status,
             'input_files_count' => $prediction->input_files_count,
             'output_files_count' => $prediction->output_files_count,
+            'processing_time_seconds' => $prediction->processing_time_seconds,
             'processing_time' => $prediction->processing_time_seconds ? 
                 round($prediction->processing_time_seconds, 2) . ' seconds' : null,
             'model' => $prediction->model ? [
@@ -268,10 +307,11 @@ class AnalysisController extends Controller
             'validation' => $prediction->validation,
         ];
 
-        // Add error message if failed
-        if ($prediction->status === 'failed' && $prediction->error_message) {
+        // Include error message on both failed runs and pending retry runs
+        if (in_array($prediction->status, ['failed', 'pending'], true) && $prediction->error_message) {
             $data['error_message'] = $prediction->error_message;
         }
+        $data['queued_at'] = $prediction->queued_at?->toIso8601String();
 
         // Add queue info if pending
         if ($prediction->status === 'pending') {
@@ -284,6 +324,12 @@ class AnalysisController extends Controller
             $data['queue_stalled_message'] = $user->role === 'admin'
                 ? app(QueueHealth::class)->message()
                 : app(QueueHealth::class)->researcherMessage();
+        }
+
+        // Add live expected frame total & start timestamp while processing so UI can show X / N & elapsed/ETA
+        if ($prediction->status === 'processing') {
+            $data['expected_output_files_count'] = $this->expectedOutputCount($prediction);
+            $data['processing_started_at'] = $this->processingStartedAt($prediction);
         }
 
         // Add completed_at if completed
@@ -561,6 +607,14 @@ class AnalysisController extends Controller
 
         $cacheKind = $kind ?? ($source === "{$prediction->output_folder}/{$name}" ? 'output' : 'input');
         $cachePath = "{$prediction->storageDirectory()}/preview/{$size}_{$cacheKind}_{$name}.png";
+        $etag = '"' . md5("{$prediction->id}:{$size}:{$cacheKind}:{$name}") . '"';
+
+        if (Storage::exists($cachePath) && trim((string) $request->header('If-None-Match')) === $etag) {
+            return response('', 304, [
+                'ETag' => $etag,
+                'Cache-Control' => 'private, max-age=86400, immutable',
+            ]);
+        }
 
         if (!Storage::exists($cachePath)) {
             try {
@@ -577,9 +631,10 @@ class AnalysisController extends Controller
 
         return response(Storage::get($cachePath), 200, [
             'Content-Type' => 'image/png',
+            'ETag' => $etag,
             // Frames never change once written, and the whole job disappears
             // after 24 hours anyway.
-            'Cache-Control' => 'private, max-age=86400',
+            'Cache-Control' => 'private, max-age=86400, immutable',
         ]);
     }
 
@@ -615,6 +670,9 @@ class AnalysisController extends Controller
         $prediction = app(\App\Services\ModelAdmission::class)->start($prediction);
 
         ProcessDeepLearningImage::dispatch($prediction);
+
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\PredictionProgressUpdated($prediction));
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\QueueBoardUpdated(['trigger' => 'started', 'prediction_id' => $prediction->id]));
 
         UserActivity::create([
             'user_id' => $request->user()->id,
@@ -711,14 +769,15 @@ class AnalysisController extends Controller
         }
 
         try {
-            // Create ZIP on-demand
-            $zipPath = $this->createZipOnDemand($prediction, $type);
-            $zipName = $type === 'results' ? 
-                "results_{$prediction->job_id}.zip" : 
+            @set_time_limit(0);
+
+            // Create (or reuse cached) ZIP on-demand using zero-CPU CM_STORE for TIFFs
+            [$zipPath, $md5] = $this->createZipOnDemand($prediction, $type);
+            $zipName = $type === 'results' ?
+                "results_{$prediction->job_id}.zip" :
                 "complete_{$prediction->job_id}.zip";
 
-            // Calculate MD5
-            $md5 = md5_file(Storage::path($zipPath));
+            $absolutePath = Storage::path($zipPath);
             $size = Storage::size($zipPath);
 
             // Log activity
@@ -735,18 +794,40 @@ class AnalysisController extends Controller
                 ],
             ]);
 
-            $absolutePath = Storage::path($zipPath);
+            $headers = [
+                'Content-Type' => 'application/zip',
+                'X-Checksum-MD5' => $md5,
+                'Content-MD5' => base64_encode(hex2bin($md5)),
+                'Cache-Control' => 'private, no-store',
+            ];
 
+            // Offload multi-gigabyte file streaming to Caddy/Nginx via X-Accel-Redirect
+            // when enabled. Under Laravel Octane + RoadRunner, returning BinaryFileResponse
+            // reads the full archive into PHP RAM (Laminas Diactoros Stream.php:306) and
+            // fatally OOMs above PHP memory_limit (~1 GiB).
+            $accelHeader = config('filesystems.download_accel_header');
+            if (
+                is_string($accelHeader)
+                && $accelHeader !== ''
+                && request()->header('X-DeepCT-Accel') === '1'
+            ) {
+                @touch($absolutePath);
+                @touch($absolutePath . '.md5');
+
+                return response('', 200, array_merge($headers, [
+                    $accelHeader => '/' . ltrim($zipPath, '/'),
+                    'Content-Disposition' => 'attachment; filename="' . $zipName . '"',
+                ]));
+            }
+
+            // Fallback (PHPUnit / artisan serve without reverse-proxy accel):
             // Delete the on-demand ZIP once the response has gone out.
-            //
-            // `deleteFileAfterSend(true)` is NOT enough here: Symfony performs
-            // that unlink inside BinaryFileResponse::sendContent(), which
-            // Octane never calls -- it converts the response to PSR-7 for
-            // RoadRunner instead. Relying on it leaks a full-size ZIP per
-            // download. A terminating callback does run under Octane.
             app()->terminating(function () use ($absolutePath) {
                 if (is_file($absolutePath)) {
                     @unlink($absolutePath);
+                }
+                if (is_file($absolutePath . '.md5')) {
+                    @unlink($absolutePath . '.md5');
                 }
             });
 
@@ -756,11 +837,7 @@ class AnalysisController extends Controller
             return response()->download(
                 $absolutePath,
                 $zipName,
-                [
-                    'Content-Type' => 'application/zip',
-                    'X-Checksum-MD5' => $md5,
-                    'Content-MD5' => base64_encode(hex2bin($md5)),
-                ]
+                $headers
             );
 
         } catch (Exception $e) {
@@ -772,13 +849,30 @@ class AnalysisController extends Controller
     }
 
     /**
-     * Create ZIP file on-demand
+     * Create (or reuse cached) ZIP file on-demand.
+     *
+     * Uses ZipArchive::CM_STORE for 16-bit CT TIFF frames (which barely compress
+     * under zlib DEFLATE, cutting RPi 5 build time from 91-183s down to seconds)
+     * and writes atomically via a temporary `.building` file so interrupted builds
+     * never leave corrupt archives behind.
+     *
+     * @return array{0: string, 1: string} [storageRelativePath, md5Hex]
      */
-    private function createZipOnDemand($prediction, $type)
+    private function createZipOnDemand($prediction, $type): array
     {
-        $zip = new ZipArchive();
         $zipFilename = "temp/downloads/{$prediction->user_id}/{$type}_{$prediction->job_id}.zip";
         $zipPath = Storage::path($zipFilename);
+        $md5Path = $zipPath . '.md5';
+
+        // Reuse an already-built archive + checksum (instant Range resumes / repeat clicks).
+        if (is_file($zipPath) && filesize($zipPath) > 0 && is_file($md5Path)) {
+            $cachedMd5 = trim((string) @file_get_contents($md5Path));
+            if (preg_match('/^[a-f0-9]{32}$/i', $cachedMd5) === 1) {
+                @touch($zipPath);
+                @touch($md5Path);
+                return [$zipFilename, strtolower($cachedMd5)];
+            }
+        }
 
         // Create directory if not exists
         $directory = dirname($zipPath);
@@ -786,65 +880,119 @@ class AnalysisController extends Controller
             mkdir($directory, 0755, true);
         }
 
-        if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+        $stagingPath = $zipPath . '.building.' . getmypid() . '.' . uniqid('', true);
+        $zip = new ZipArchive();
+
+        if ($zip->open($stagingPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
             throw new Exception('Failed to create ZIP file');
         }
 
-        if ($type === 'results') {
-            // Add only output files
-            $outputFiles = Storage::files($prediction->output_folder);
-            foreach ($outputFiles as $file) {
-                $zip->addFile(Storage::path($file), basename($file));
+        $addStoredTiff = static function (ZipArchive $archive, string $diskPath, string $entryName): void {
+            $archive->addFile($diskPath, $entryName);
+            $archive->setCompressionName($entryName, ZipArchive::CM_STORE);
+        };
+
+        try {
+            if ($type === 'results') {
+                // Add only output files (uncompressed CM_STORE for speed)
+                $outputFiles = Storage::files($prediction->output_folder);
+                foreach ($outputFiles as $file) {
+                    $addStoredTiff($zip, Storage::path($file), basename($file));
+                }
+            } else {
+                // input/ folder
+                $inputFiles = Storage::files($prediction->input_folder);
+                foreach ($inputFiles as $file) {
+                    $addStoredTiff($zip, Storage::path($file), 'input/' . basename($file));
+                }
+
+                // output/ folder
+                $outputFiles = Storage::files($prediction->output_folder);
+                foreach ($outputFiles as $file) {
+                    $addStoredTiff($zip, Storage::path($file), 'output/' . basename($file));
+                }
+
+                // metadata.json
+                $metadata = [
+                    'job_id' => $prediction->job_id,
+                    'created_at' => $prediction->created_at->toIso8601String(),
+                    'completed_at' => $prediction->updated_at->toIso8601String(),
+                    'processing_time_seconds' => $prediction->processing_time_seconds,
+                    'model' => [
+                        'name' => $prediction->model?->name ?? ($prediction->model_snapshot['name'] ?? 'Deleted model'),
+                        'version' => $prediction->model?->version ?? ($prediction->model_snapshot['version'] ?? '—'),
+                    ],
+                    'input_files_count' => $prediction->input_files_count,
+                    'output_files_count' => $prediction->output_files_count,
+                    'frame_provenance' => $prediction->frame_provenance,
+                    'validation' => $prediction->validation,
+                ];
+                $zip->addFromString('metadata.json', json_encode($metadata, JSON_PRETTY_PRINT));
+
+                $zip->addFromString(
+                    'manifest.csv',
+                    app(ResultManifest::class)->csv($prediction, $inputFiles, $outputFiles)
+                );
             }
-        } else {
-            // Add organized structure
-            // input/ folder
-            $inputFiles = Storage::files($prediction->input_folder);
-            foreach ($inputFiles as $file) {
-                $zip->addFile(Storage::path($file), 'input/' . basename($file));
+
+            if ($zip->close() !== true) {
+                throw new Exception('Failed to finalize ZIP archive');
             }
 
-            // output/ folder
-            $outputFiles = Storage::files($prediction->output_folder);
-            foreach ($outputFiles as $file) {
-                $zip->addFile(Storage::path($file), 'output/' . basename($file));
+            $md5 = md5_file($stagingPath);
+            if ($md5 === false) {
+                throw new Exception('Failed to calculate archive checksum');
             }
 
-            // metadata.json
-            $metadata = [
-                'job_id' => $prediction->job_id,
-                'created_at' => $prediction->created_at->toIso8601String(),
-                'completed_at' => $prediction->updated_at->toIso8601String(),
-                'processing_time_seconds' => $prediction->processing_time_seconds,
-                'model' => [
-                    'name' => $prediction->model->name,
-                    'version' => $prediction->model->version,
-                ],
-                'input_files_count' => $prediction->input_files_count,
-                'output_files_count' => $prediction->output_files_count,
+            if (!@rename($stagingPath, $zipPath)) {
+                throw new Exception('Failed to publish ZIP archive');
+            }
+            @file_put_contents($md5Path, $md5);
 
-                // Travels with the archive on purpose. Six months from now the
-                // ZIP may be all that is left, and a folder of TIFFs cannot say
-                // which of them came off the scanner and which the model drew —
-                // let alone which were drawn between two frames it had drawn
-                // itself. `generation` is 1 when both boundaries were scanned.
-                'frame_provenance' => $prediction->frame_provenance,
-                'validation' => $prediction->validation,
-            ];
-            $zip->addFromString('metadata.json', json_encode($metadata, JSON_PRETTY_PRINT));
-
-            // A CSV beside the JSON, because the people who open these are as
-            // likely to reach for a spreadsheet as for a parser. One row per
-            // frame in the archive, and the first column is the only question
-            // a folder of TIFFs cannot answer on its own.
-            $zip->addFromString(
-                'manifest.csv',
-                app(ResultManifest::class)->csv($prediction, $inputFiles, $outputFiles)
-            );
+            return [$zipFilename, $md5];
+        } catch (\Throwable $e) {
+            @$zip->close();
+            if (is_file($stagingPath)) {
+                @unlink($stagingPath);
+            }
+            if ($e instanceof Exception) {
+                throw $e;
+            }
+            throw new Exception($e->getMessage(), 0, $e);
         }
+    }
 
-        $zip->close();
-        return $zipFilename;
+    /** Return stored expected output count (compute & persist once for legacy rows). */
+    private function expectedOutputCount(AnalysisRecord $prediction): ?int
+    {
+        if ($prediction->expected_output_files_count !== null) {
+            return (int) $prediction->expected_output_files_count;
+        }
+        try {
+            $indices = [];
+            foreach (Storage::files($prediction->input_folder) as $path) {
+                $name = pathinfo($path, PATHINFO_FILENAME);
+                if (preg_match('/(\d+)(?!.*\d)/', $name, $m) === 1) {
+                    $indices[(int) $m[1]] = true;
+                }
+            }
+            if (count($indices) < 2) {
+                return null;
+            }
+            $keys = array_keys($indices);
+            sort($keys);
+            $total = 0;
+            for ($i = 0; $i < count($keys) - 1; $i++) {
+                $total += max(0, $keys[$i + 1] - $keys[$i] - 1);
+            }
+            $result = $total > 0 ? $total : null;
+            if ($result !== null) {
+                AnalysisRecord::whereKey($prediction->id)->update(['expected_output_files_count' => $result]);
+            }
+            return $result;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
 
@@ -860,11 +1008,26 @@ class AnalysisController extends Controller
             ->where('user_id', $user->id)
             ->firstOrFail();
 
+        if ($prediction->isProcessing()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Cannot delete a prediction while it is currently processing.',
+            ], 409);
+        }
+
         try {
             // Delete physical files if not already deleted
             if (!$prediction->files_deleted_at) {
                 Storage::deleteDirectory("predictions/{$prediction->user_id}/{$prediction->job_id}");
             }
+
+            // Also remove any cached on-demand download ZIPs & MD5 sidecars immediately.
+            Storage::delete([
+                "temp/downloads/{$prediction->user_id}/results_{$prediction->job_id}.zip",
+                "temp/downloads/{$prediction->user_id}/results_{$prediction->job_id}.zip.md5",
+                "temp/downloads/{$prediction->user_id}/complete_{$prediction->job_id}.zip",
+                "temp/downloads/{$prediction->user_id}/complete_{$prediction->job_id}.zip.md5",
+            ]);
 
             // The kept thumbnails live outside that folder on purpose — they
             // are meant to survive expiry — so they need deleting by name.
@@ -873,6 +1036,7 @@ class AnalysisController extends Controller
 
             // Delete database record
             $prediction->delete();
+            app(\App\Services\StorageGuard::class)->forgetCache();
 
             // Log activity
             UserActivity::create([

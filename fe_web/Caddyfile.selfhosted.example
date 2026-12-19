@@ -1,0 +1,70 @@
+# Self-hosted unified reverse proxy for DeepCT AI (Next.js fe_web + Laravel Octane)
+# Ready for both local/NetBird preview (:8088) and Cloudflare Tunnel (cloudflared -> 127.0.0.1:8088).
+#
+# Zero-copy multi-gigabyte download acceleration:
+# When Laravel Octane sets `X-Accel-Redirect: /temp/downloads/...` (triggered only
+# when Caddy injects `X-DeepCT-Accel: 1` and `DOWNLOAD_ACCEL_HEADER=X-Accel-Redirect`),
+# Caddy intercepts the response and streams the ZIP directly from NVMe via sendfile()
+# using 0 MB PHP RAM and full HTTP Range resume support.
+
+(laravel_accel_proxy) {
+	reverse_proxy 127.0.0.1:8000 {
+		header_up X-DeepCT-Accel "1"
+
+		@accel header X-Accel-Redirect *
+		handle_response @accel {
+			root * /var/www/deepct-ai/storage/app/private
+			rewrite * {rp.header.X-Accel-Redirect}
+			copy_response_headers {
+				include Content-Type Content-Disposition X-Checksum-MD5 Content-MD5 Cache-Control
+			}
+			file_server
+		}
+	}
+}
+
+{
+	admin off
+	auto_https off
+	servers {
+		trusted_proxies static 127.0.0.1/8 ::1/128
+	}
+}
+
+:8088 {
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	# Laravel Reverb WebSocket daemon (separate ReactPHP process, zero RoadRunner workers held)
+	handle /app/* {
+		reverse_proxy 127.0.0.1:8081
+	}
+
+	# Signed large prediction downloads stream directly from Caddy via X-Accel-Redirect
+	handle /api/downloads/* {
+		import laravel_accel_proxy
+	}
+
+	# Next.js BFF routes stay on Next.js (:3000)
+	handle /api/auth/* {
+		reverse_proxy 127.0.0.1:3000
+	}
+	handle /api/backend/* {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	# Direct mobile / API clients hitting /api/* (including /api/predictions/{id}/download/*)
+	handle /api/* {
+		import laravel_accel_proxy
+	}
+
+	# Everything else serves the Next.js self-hosted frontend (:3000)
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}

@@ -1,8 +1,14 @@
 import 'package:flutter/material.dart';
-import '../../theme/app_theme.dart';
+
 import '../../services/access_request_service.dart';
 import '../../services/api_client.dart';
+import '../../services/locale_provider.dart';
+import '../../theme/app_theme.dart';
+import '../../widgets/animated_app_icon.dart';
+import '../../widgets/connection_status_dot.dart';
 import '../../widgets/news_section.dart';
+import '../../widgets/privacy_policy_dialog.dart';
+import '../../widgets/scale_tap_button.dart';
 import '../auth/login_page.dart';
 import '../messages/public_message_sheet.dart';
 
@@ -18,16 +24,16 @@ class LandingPage extends StatefulWidget {
 
 class _LandingPageState extends State<LandingPage> {
   final ScrollController _scrollController = ScrollController();
-  final Map<String, GlobalKey> _sectionKeys = {
-    'home': GlobalKey(),
-    'about': GlobalKey(),
-    'research': GlobalKey(),
-    'join': GlobalKey(),
-  };
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  static const List<({String id, String key, IconData icon})> _tabs = [
+    (id: 'home', key: 'nav.home', icon: Icons.home_rounded),
+    (id: 'about', key: 'nav.about', icon: Icons.layers_outlined),
+    (id: 'research', key: 'nav.research', icon: Icons.science_outlined),
+    (id: 'join', key: 'nav.join', icon: Icons.person_add_alt_1_outlined),
+  ];
 
   String _activeSection = 'home';
-
-  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   // --------------------------------------------------- "Join Research" form
   final AccessRequestService _accessRequests = AccessRequestService();
@@ -35,6 +41,7 @@ class _LandingPageState extends State<LandingPage> {
   final TextEditingController _firstNameController = TextEditingController();
   final TextEditingController _lastNameController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _institutionController = TextEditingController();
   final TextEditingController _reasonController = TextEditingController();
 
@@ -42,19 +49,8 @@ class _LandingPageState extends State<LandingPage> {
   bool _submitted = false;
   String? _joinError;
 
-  /// Breakpoints used by the responsive Flutter landing page.
-  ///
-  /// Below [_desktopBreakpoint] the two-column sections stack vertically.
-  /// Without this the page is a fixed desktop layout and overflows on
-  /// anything narrower.
   static const double _desktopBreakpoint = 1000;
   static const double _mobileBreakpoint = 600;
-
-  /// The header keeps its inline tabs further down than the section layout
-  /// does. The four tabs plus the login button still fit comfortably at this
-  /// width, and collapsing them at 1000px hid the navigation on ordinary
-  /// laptop windows.
-  static const double _navBreakpoint = 760;
 
   bool _isDesktop(BuildContext context) =>
       MediaQuery.of(context).size.width >= _desktopBreakpoint;
@@ -62,167 +58,85 @@ class _LandingPageState extends State<LandingPage> {
   bool _isMobile(BuildContext context) =>
       MediaQuery.of(context).size.width < _mobileBreakpoint;
 
-  /// True while the header shows tabs rather than a hamburger.
-  bool _isNavInline(BuildContext context) =>
-      MediaQuery.of(context).size.width >= _navBreakpoint;
-
-  /// Section gutter: generous on desktop, tight enough to be usable on a phone.
   EdgeInsets _sectionPadding(BuildContext context) => EdgeInsets.symmetric(
     horizontal: _isMobile(context) ? 20 : 40,
-    vertical: _isMobile(context) ? 56 : 96,
+    vertical: _isMobile(context) ? 24 : 44,
   );
 
   @override
-  void initState() {
-    super.initState();
-    _scrollController.addListener(_onScroll);
-  }
-
-  @override
   void dispose() {
-    _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _firstNameController.dispose();
     _lastNameController.dispose();
     _emailController.dispose();
+    _phoneController.dispose();
     _institutionController.dispose();
     _reasonController.dispose();
     super.dispose();
   }
 
-  void _onScroll() {
-    // Determine which section is currently in view. The scroll offset itself
-    // is not needed: each section's global position already reflects it.
-    String newActiveSection = 'home';
-
-    for (final entry in _sectionKeys.entries) {
-      final context = entry.value.currentContext;
-      if (context != null) {
-        final renderBox = context.findRenderObject() as RenderBox?;
-        if (renderBox != null) {
-          final position = renderBox.localToGlobal(Offset.zero);
-          if (position.dy <= 100) {
-            // Within 100px from top
-            newActiveSection = entry.key;
-          }
-        }
-      }
-    }
-
-    if (newActiveSection != _activeSection) {
-      setState(() {
-        _activeSection = newActiveSection;
-      });
+  void _selectSection(String section) {
+    if (_activeSection == section) return;
+    setState(() => _activeSection = section);
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
     }
   }
 
-  void _scrollToSection(String section) {
-    final key = _sectionKeys[section];
-    if (key == null) return;
-
-    // Tunggu sebentar untuk memastikan layout sudah selesai
-    Future.delayed(const Duration(milliseconds: 100), () {
-      // The page may have been popped during the delay.
-      if (!mounted) return;
-
-      final context = key.currentContext;
-      if (context == null || !context.mounted) {
-        debugPrint('Context for $section is null');
-        return;
-      }
-
-      try {
-        final RenderBox? renderBox = context.findRenderObject() as RenderBox?;
-        if (renderBox == null) {
-          debugPrint('RenderBox for $section is null');
-          return;
-        }
-
-        final position = renderBox.localToGlobal(Offset.zero);
-        final currentScrollOffset = _scrollController.offset;
-
-        // Karena header sekarang fixed, kita perlu adjust offset
-        // Section sudah dimulai dari posisi 64px (setelah spacer)
-        // Jadi kita scroll ke position.dy + currentScrollOffset - 64
-        final targetScrollOffset = position.dy + currentScrollOffset - 64;
-
-        debugPrint('Scrolling to $section at position: $targetScrollOffset');
-
-        _scrollController.animateTo(
-          targetScrollOffset.clamp(
-            0,
-            _scrollController.position.maxScrollExtent,
-          ),
-          duration: const Duration(milliseconds: 800),
-          curve: Curves.easeInOut,
-        );
-      } catch (e) {
-        debugPrint('Error scrolling to $section: $e');
-      }
-    });
+  void _openLogin() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const LoginPage()),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final disableAnim = MediaQuery.disableAnimationsOf(context);
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+
     return Scaffold(
       key: _scaffoldKey,
-      // Painted behind the status bar strip that SafeArea reserves, so the
-      // gap reads as part of the header rather than a stray white band.
-      backgroundColor: AppTheme.surface,
-      drawer: _isNavInline(context) ? null : _buildNavDrawer(context),
-      // This page draws its own fixed header inside a Stack instead of using
-      // an AppBar, so nothing was reserving room for the system status bar and
-      // the header rendered underneath the clock and battery icons.
+      backgroundColor: AppColors.canvasLight,
+      drawer: _buildNavDrawer(context),
       body: SelectionArea(
         child: SafeArea(
           bottom: false,
-          child: Stack(
+          child: Column(
             children: [
-              // Scrollable content
-              SingleChildScrollView(
-                controller: _scrollController,
-                child: Column(
-                  children: [
-                    // Spacer untuk header (agar content tidak tertutup header)
-                    const SizedBox(height: 64),
+              // Clean minimalist header (Left Hamburger -> Sidebar, Right BRIN + DeepCT-AI)
+              _buildHeader(context),
 
-                    // Hero Section (Home)
-                    Container(
-                      key: _sectionKeys['home'],
-                      child: _buildHeroSection(context),
-                    ),
-
-                    // About Section
-                    Container(
-                      key: _sectionKeys['about'],
-                      child: _buildAboutSection(context),
-                    ),
-
-                    // Research Section
-                    Container(
-                      key: _sectionKeys['research'],
-                      child: _buildResearchSection(context),
-                    ),
-
-                    // Join Section
-                    Container(
-                      key: _sectionKeys['join'],
-                      child: _buildJoinSection(context),
-                    ),
-
-                    // Footer
-                    _buildFooter(context),
-                  ],
+              // Active section scrolls independently while footer stays pinned evenly at bottom
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    return SingleChildScrollView(
+                      controller: _scrollController,
+                      physics: const ClampingScrollPhysics(),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: constraints.maxHeight,
+                        ),
+                        child: AnimatedSwitcher(
+                          duration: disableAnim
+                              ? Duration.zero
+                              : const Duration(milliseconds: 220),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          child: KeyedSubtree(
+                            key: ValueKey(_activeSection),
+                            child: _buildActiveSection(context),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
 
-              // Fixed Header di atas
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: _buildHeader(context),
-              ),
+              // Identical sticky bottom footer across Home, About, Research, and Join
+              if (!keyboardOpen) _buildFooter(context),
             ],
           ),
         ),
@@ -230,114 +144,131 @@ class _LandingPageState extends State<LandingPage> {
     );
   }
 
+  Widget _buildActiveSection(BuildContext context) {
+    switch (_activeSection) {
+      case 'about':
+        return _buildAboutSection(context);
+      case 'research':
+        return _buildResearchSection(context);
+      case 'join':
+        return _buildJoinSection(context);
+      case 'home':
+      default:
+        return _buildHeroSection(context);
+    }
+  }
+
   Widget _buildHeader(BuildContext context) {
     return Container(
       key: LandingPage.headerKey,
-      height: 64,
+      height: 62,
       decoration: BoxDecoration(
-        color: AppTheme.surface,
-        border: const Border(
-          bottom: BorderSide(color: AppTheme.border, width: 1),
-        ),
+        color: AppColors.navyPrimary,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 4,
+            color: AppColors.navyPrimary.withValues(alpha: 0.18),
+            blurRadius: 8,
             offset: const Offset(0, 2),
           ),
         ],
       ),
-      padding: EdgeInsets.symmetric(
-        horizontal: _isNavInline(context) ? 40 : 16,
-      ),
+      padding: EdgeInsets.symmetric(horizontal: _isMobile(context) ? 12 : 24),
       child: Row(
         children: [
-          // Logo
-          Image.asset('assets/branding/brin_logo.png', width: 24, height: 24),
-          const SizedBox(width: 12),
-          // `Expanded` and no `Spacer`, rather than `Flexible` plus one.
-          //
-          // Both `Flexible` and `Spacer` default to flex: 1, so they *split*
-          // the free space down the middle. "BRIN" is short and `Flexible` is
-          // a loose fit, so the text claimed only ~55px of its 137px share --
-          // and the 73px it declined was handed to the row's trailing edge,
-          // parking the hamburger well short of the corner instead of against
-          // it. `Expanded` is a tight fit that takes every remaining pixel,
-          // left-aligning the brand and pinning whatever follows to the right
-          // edge. It keeps the overflow guard the `Flexible` was there for.
+          // Left hamburger button -> opens left sidebar Drawer
+          IconButton(
+            key: const Key('landing-hamburger'),
+            tooltip: 'Menu',
+            color: Colors.white,
+            onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+            icon: const Icon(Icons.menu, size: 24),
+          ),
+          const LanguageToggleChip(darkBackground: true),
+          const SizedBox(width: 4),
+          const ConnectionStatusDot(darkBackground: true),
+          const SizedBox(width: 6),
+          // Right brand block: BRIN logo + DeepCT-AI (scales cleanly on 360px)
           Expanded(
-            child: Text(
-              'BRIN',
-              style: Theme.of(context).textTheme.headlineMedium,
-              overflow: TextOverflow.ellipsis,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: _buildHeaderBrandRight(context),
+              ),
             ),
           ),
-
-          // Navigation: inline tabs down to _navBreakpoint, a hamburger that
-          // opens the drawer below that. Four tabs plus the login button do
-          // not fit on a phone.
-          // Sign-in lives in exactly one place per layout: beside the tabs on
-          // a wide window, and inside the drawer on a phone. Showing it in the
-          // header *and* the drawer gave a phone two LOGIN buttons a few
-          // hundred pixels apart, and cost the header room it does not have.
-          if (_isNavInline(context)) ...[
-            _buildNavButton(context, 'home', 'HOME'),
-            _buildNavButton(context, 'about', 'ABOUT'),
-            _buildNavButton(context, 'research', 'RESEARCH'),
-            _buildNavButton(context, 'join', 'JOIN'),
-            const SizedBox(width: 24),
-            ElevatedButton(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const LoginPage()),
-                );
-              },
-              child: const Text('LOGIN'),
-            ),
-          ] else
-            IconButton(
-              tooltip: 'Menu',
-              onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-              icon: const Icon(Icons.menu, size: 22),
-            ),
         ],
       ),
     );
   }
 
-  /// Slide-in navigation for narrow screens, matching the drawer the admin
-  /// console uses so both halves of the app behave the same way.
-  Widget _buildNavDrawer(BuildContext context) {
-    const labels = {
-      'home': 'HOME',
-      'about': 'ABOUT',
-      'research': 'RESEARCH',
-      'join': 'JOIN',
-    };
+  Widget _buildBrinBadge({double size = 28}) {
+    return Container(
+      width: size,
+      height: size,
+      padding: EdgeInsets.all(size * 0.14),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        shape: BoxShape.circle,
+      ),
+      child: Image.asset(
+        'assets/branding/brin_logo.png',
+        fit: BoxFit.contain,
+        semanticLabel: 'Logo BRIN',
+      ),
+    );
+  }
 
+  Widget _buildHeaderBrandRight(
+    BuildContext context, {
+    bool showBrinLogo = true,
+  }) {
+    return Row(
+      key: const Key('landing-brand-right'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showBrinLogo) ...[
+          _buildBrinBadge(size: 28),
+          const SizedBox(width: 9),
+        ],
+        Text(
+          'DeepCT-AI',
+          style: AppTextStyles.urbanist(
+            fontSize: 19,
+            fontWeight: FontWeight.w800,
+            color: Colors.white,
+            letterSpacing: 0.4,
+          ),
+        ),
+        const SizedBox(width: 4),
+      ],
+    );
+  }
+
+  /// Left slide-in navigation sidebar for switching Home / About / Research / Join & Login.
+  Widget _buildNavDrawer(BuildContext context) {
     return Drawer(
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
-      backgroundColor: AppTheme.surface,
+      backgroundColor: AppColors.surfaceCard,
       child: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Brand block, mirroring the sidebar header in AdminShell.
             Container(
-              height: 88,
+              height: 98,
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 20),
               decoration: const BoxDecoration(
-                border: Border(bottom: BorderSide(color: AppTheme.border)),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [AppColors.navyPrimary, AppColors.navySurface],
+                ),
               ),
               child: Row(
                 children: [
-                  Image.asset(
-                    'assets/branding/brin_logo.png',
-                    width: 24,
-                    height: 24,
-                  ),
+                  _buildBrinBadge(size: 40),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -345,12 +276,21 @@ class _LandingPageState extends State<LandingPage> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Text(
-                          'BRIN',
-                          style: Theme.of(context).textTheme.headlineSmall,
+                          'DeepCT-AI',
+                          style: AppTextStyles.urbanist(
+                            fontSize: 19,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                            letterSpacing: 0.6,
+                          ),
                         ),
+                        const SizedBox(height: 2),
                         Text(
-                          'Neutron CT Platform',
-                          style: Theme.of(context).textTheme.labelSmall,
+                          'BRIN DeepCT-AI Platform',
+                          style: AppTextStyles.avenirNext(
+                            fontSize: 11.5,
+                            color: Colors.white.withValues(alpha: 0.78),
+                          ),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ],
@@ -359,10 +299,15 @@ class _LandingPageState extends State<LandingPage> {
                 ],
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
 
-            for (final entry in labels.entries)
-              _buildDrawerItem(context, entry.key, entry.value),
+            for (final tab in _tabs)
+              _buildDrawerItem(
+                context,
+                tab.id,
+                LocaleProvider.of(context, tab.key).toUpperCase(),
+                tab.icon,
+              ),
 
             const Spacer(),
             const Divider(height: 1),
@@ -370,15 +315,15 @@ class _LandingPageState extends State<LandingPage> {
               padding: const EdgeInsets.all(16),
               child: SizedBox(
                 width: double.infinity,
-                child: ElevatedButton(
+                child: ElevatedButton.icon(
                   onPressed: () {
-                    Navigator.pop(context); // close the drawer first
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const LoginPage()),
-                    );
+                    Navigator.pop(context);
+                    _openLogin();
                   },
-                  child: const Text('LOGIN'),
+                  icon: const Icon(Icons.login_rounded, size: 18),
+                  label: Text(
+                    LocaleProvider.of(context, 'nav.login').toUpperCase(),
+                  ),
                 ),
               ),
             ),
@@ -388,85 +333,75 @@ class _LandingPageState extends State<LandingPage> {
     );
   }
 
-  Widget _buildDrawerItem(BuildContext context, String section, String label) {
+  Widget _buildDrawerItem(
+    BuildContext context,
+    String section,
+    String label,
+    IconData icon,
+  ) {
     final isActive = _activeSection == section;
 
     return InkWell(
+      key: Key('landing-drawer-$section'),
       onTap: () {
         Navigator.pop(context);
-        _scrollToSection(section);
+        _selectSection(section);
       },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-          color: isActive ? AppTheme.primaryLight : Colors.transparent,
-          border: Border(
-            left: BorderSide(
-              color: isActive ? AppTheme.primary : Colors.transparent,
-              width: 3,
-            ),
-          ),
+          color: isActive ? AppColors.navySoft : Colors.transparent,
+          borderRadius: AppRadius.inputBorder,
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: isActive ? FontWeight.w600 : FontWeight.normal,
-            color: isActive ? AppTheme.primary : AppTheme.textPrimary,
-          ),
+        child: Row(
+          children: [
+            Container(
+              width: 4,
+              height: 18,
+              decoration: BoxDecoration(
+                color: isActive ? AppColors.crimsonAccent : Colors.transparent,
+                borderRadius: AppRadius.pillBorder,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Icon(
+              icon,
+              size: 18,
+              color: isActive ? AppColors.navyPrimary : AppColors.textMuted,
+            ),
+            const SizedBox(width: 10),
+            Text(
+              label,
+              style: AppTextStyles.outfit(
+                fontSize: 14,
+                fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
+                color: isActive ? AppColors.navyPrimary : AppColors.textPrimary,
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildNavButton(BuildContext context, String section, String label) {
-    final isActive = _activeSection == section;
-
-    return TextButton(
-      onPressed: () => _scrollToSection(section),
-      style: TextButton.styleFrom(
-        foregroundColor: isActive ? AppTheme.primary : AppTheme.textPrimary,
-      ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontWeight: isActive ? FontWeight.w600 : FontWeight.normal,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Container(
-            height: 2,
-            width: 40,
-            color: isActive ? AppTheme.primary : Colors.transparent,
-          ),
-        ],
-      ),
-    );
-  }
-
+  // ------------------------------------------------------------------ HOME TAB
   Widget _buildHeroSection(BuildContext context) {
     final isDesktop = _isDesktop(context);
 
-    // Was a hard-coded `height: 800`. Any viewport shorter than that — or any
-    // width narrow enough to make the headline wrap onto extra lines — pushed
-    // the column past its box and produced a RenderFlex overflow. A minimum
-    // height keeps the desktop proportions without capping the content.
     return Container(
       color: AppTheme.surface,
       padding: EdgeInsets.symmetric(
         horizontal: _isMobile(context) ? 20 : 40,
-        vertical: isDesktop ? 64 : 48,
+        vertical: isDesktop ? 48 : 24,
       ),
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: isDesktop ? 640 : 0),
+        constraints: BoxConstraints(minHeight: isDesktop ? 520 : 0),
         child: isDesktop
             ? Row(
                 children: [
                   Expanded(flex: 6, child: _buildHeroText(context)),
-                  const SizedBox(width: 48),
+                  const SizedBox(width: 44),
                   Expanded(flex: 6, child: _buildHeroVisual(context)),
                 ],
               )
@@ -474,7 +409,7 @@ class _LandingPageState extends State<LandingPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _buildHeroText(context),
-                  const SizedBox(height: 40),
+                  const SizedBox(height: 26),
                   _buildHeroVisual(context),
                 ],
               ),
@@ -483,31 +418,154 @@ class _LandingPageState extends State<LandingPage> {
   }
 
   Widget _buildHeroText(BuildContext context) {
+    final isMobile = _isMobile(context);
+
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Advancing Indonesian Research through Deep Learning',
-          style: Theme.of(context).textTheme.displayLarge,
-        ),
-        const SizedBox(height: 8),
-        Container(width: 40, height: 4, color: AppTheme.primary),
-        const SizedBox(height: 24),
-        Text(
-          'Execute neural network predictions securely within an institutionally sanctioned environment. A unified research portal designed for accuracy and high-performance computation.',
-          style: Theme.of(
-            context,
-          ).textTheme.bodyLarge?.copyWith(color: AppTheme.textMuted),
-        ),
-        const SizedBox(height: 32),
-        ElevatedButton(
-          onPressed: () => _scrollToSection('join'),
-          style: ElevatedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
+        // Official BRIN institutional emblem row on main page
+        Container(
+          key: const Key('landing-brin-banner'),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: AppColors.canvasLight,
+            borderRadius: AppRadius.pillBorder,
+            border: Border.all(color: AppColors.borderSubtle),
           ),
-          child: const Text('EXPLORE CAPABILITIES'),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Image.asset(
+                'assets/branding/brin_logo.png',
+                width: 24,
+                height: 24,
+                fit: BoxFit.contain,
+                semanticLabel: 'Logo BRIN',
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  LocaleProvider.tr(
+                    context,
+                    id: 'BRIN · PLATFORM PREDIKSI CITRA RISET',
+                    en: 'BRIN · RESEARCH CT PREDICTION PLATFORM',
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyles.outfit(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.crimsonAccent,
+                    letterSpacing: 0.7,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
+        const SizedBox(height: 14),
+        Text(
+          LocaleProvider.isIndonesian(context)
+              ? 'Platform Riset Deep Learning CT BRIN'
+              : 'Advancing Indonesian CT Research with Deep Learning',
+          style: isMobile
+              ? Theme.of(context).textTheme.displayMedium
+              : Theme.of(context).textTheme.displayLarge,
+        ),
+        const SizedBox(height: 10),
+        Container(
+          width: 44,
+          height: 3.5,
+          decoration: const BoxDecoration(
+            color: AppColors.tealAccent,
+            borderRadius: AppRadius.pillBorder,
+          ),
+        ),
+        const SizedBox(height: 18),
+
+        // Balanced compact CTA buttons
+        if (isMobile)
+          Row(
+            children: [
+              Expanded(
+                child: ScaleTapButton(
+                  onTap: _openLogin,
+                  child: ElevatedButton.icon(
+                    onPressed: _openLogin,
+                    icon: const Icon(Icons.login_rounded, size: 17),
+                    label: Text(
+                      LocaleProvider.tr(
+                        context,
+                        id: 'Masuk Aplikasi',
+                        en: 'Sign In',
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 13,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => _selectSection('join'),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 13,
+                    ),
+                  ),
+                  child: Text(
+                    LocaleProvider.tr(
+                      context,
+                      id: 'Ajukan Akses',
+                      en: 'Request Access',
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
+          )
+        else
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              ScaleTapButton(
+                onTap: _openLogin,
+                child: ElevatedButton.icon(
+                  onPressed: _openLogin,
+                  icon: const Icon(Icons.login_rounded, size: 18),
+                  label: Text(
+                    LocaleProvider.tr(
+                      context,
+                      id: 'Masuk Aplikasi',
+                      en: 'Sign In',
+                    ),
+                  ),
+                ),
+              ),
+              OutlinedButton(
+                onPressed: () => _selectSection('join'),
+                child: Text(
+                  LocaleProvider.tr(
+                    context,
+                    id: 'Ajukan Akses Riset',
+                    en: 'Request Access',
+                  ),
+                ),
+              ),
+            ],
+          ),
       ],
     );
   }
@@ -516,29 +574,96 @@ class _LandingPageState extends State<LandingPage> {
     final isDesktop = _isDesktop(context);
 
     return Container(
-      // 600 is far taller than a phone viewport; scale it down off desktop.
-      height: isDesktop ? 600 : 280,
+      height: isDesktop ? 420 : 236,
+      width: double.infinity,
       decoration: BoxDecoration(
-        color: AppTheme.background,
-        border: Border.all(color: AppTheme.border),
-      ),
-      child: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Icons.biotech,
-              size: isDesktop ? 120 : 72,
-              color: AppTheme.primary,
-            ),
-            const SizedBox(height: 16),
-            const Text('BRIN Neural Network Animation'),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            AppColors.navyPrimary,
+            AppColors.navySurface,
+            AppColors.viewerDark,
           ],
         ),
+        borderRadius: AppRadius.cardBorder,
+        border: Border.all(color: AppColors.borderSubtle),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.navyPrimary.withValues(alpha: 0.16),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Stack(
+        children: [
+          // Top-right subtle BRIN institutional pill inside hero visual
+          Positioned(
+            top: 14,
+            right: 14,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.12),
+                borderRadius: AppRadius.pillBorder,
+                border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildBrinBadge(size: 18),
+                  const SizedBox(width: 6),
+                  Text(
+                    'BRIN',
+                    style: AppTextStyles.outfit(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                      letterSpacing: 1.0,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AnimatedAppIcon(
+                  key: const Key('landing-animated-icon'),
+                  size: isDesktop ? 112 : 84,
+                  showOrbitalRing: true,
+                  darkBackground: true,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'DeepCT-AI',
+                  style: AppTextStyles.urbanist(
+                    fontSize: isDesktop ? 24 : 20,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                    letterSpacing: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Multi-Model DeepCT Engine',
+                  style: AppTextStyles.avenirNext(
+                    fontSize: 12,
+                    color: Colors.white.withValues(alpha: 0.74),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 
+  // ----------------------------------------------------------------- ABOUT TAB
   Widget _buildAboutSection(BuildContext context) {
     return Container(
       color: AppTheme.background,
@@ -547,104 +672,30 @@ class _LandingPageState extends State<LandingPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'About the Models',
+            LocaleProvider.isIndonesian(context)
+                ? 'Tentang Model'
+                : 'About the Models',
             style: Theme.of(context).textTheme.displaySmall,
           ),
           const SizedBox(height: 8),
-          Container(width: 40, height: 4, color: AppTheme.primary),
-          const SizedBox(height: 24),
-          Text(
-            'The BRIN Research Portal provides access to state-of-the-art deep learning models vetted for institutional use. Our infrastructure supports complex data workflows with uncompromising security and reproducibility.',
-            style: Theme.of(
-              context,
-            ).textTheme.bodyMedium?.copyWith(color: AppTheme.textMuted),
-          ),
-          const SizedBox(height: 48),
-
-          // Feature Cards — side by side on desktop, stacked below that.
-          // Three columns on a phone leave roughly 100px per card, which is
-          // narrower than the card's own 32px padding allows for.
-          _buildFeatureCards(context),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFeatureCards(BuildContext context) {
-    final cards = <Widget>[
-      _buildFeatureCard(
-        context,
-        Icons.analytics,
-        'High-Fidelity Analysis',
-        'Deploy validated neural architectures for image classification, time-series forecasting, and natural language processing tasks.',
-      ),
-      _buildFeatureCard(
-        context,
-        Icons.security,
-        'Sanctioned Environment',
-        'All data processing occurs within BRIN\'s secure computational clusters, ensuring compliance with institutional data governance policies.',
-      ),
-      _buildFeatureCard(
-        context,
-        Icons.integration_instructions,
-        'Streamlined Workflow',
-        'Upload datasets via a simple drag-and-drop interface and receive actionable, structured readouts of model confidence and metrics.',
-      ),
-    ];
-
-    if (!_isDesktop(context)) {
-      return Column(
-        children: [
-          for (var i = 0; i < cards.length; i++) ...[
-            if (i > 0) const SizedBox(height: 24),
-            cards[i],
-          ],
-        ],
-      );
-    }
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (var i = 0; i < cards.length; i++) ...[
-          if (i > 0) const SizedBox(width: 32),
-          Expanded(child: cards[i]),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildFeatureCard(
-    BuildContext context,
-    IconData icon,
-    String title,
-    String description,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(32),
-      decoration: BoxDecoration(
-        color: AppTheme.surface,
-        border: Border.all(color: AppTheme.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 48, color: AppTheme.primary),
-          const SizedBox(height: 24),
-          Text(title, style: Theme.of(context).textTheme.headlineMedium),
-          const SizedBox(height: 12),
-          Text(
-            description,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: AppTheme.textMuted,
-              height: 1.5,
+          Container(
+            width: 40,
+            height: 3.5,
+            decoration: const BoxDecoration(
+              color: AppColors.tealAccent,
+              borderRadius: AppRadius.pillBorder,
             ),
           ),
+          const SizedBox(height: 18),
+
+          // Swipeable horizontal slider instead of vertical stacked cards
+          _AboutModelSlider(isMobile: _isMobile(context)),
         ],
       ),
     );
   }
 
+  // -------------------------------------------------------------- RESEARCH TAB
   Widget _buildResearchSection(BuildContext context) {
     return Container(
       color: AppTheme.surface,
@@ -653,48 +704,51 @@ class _LandingPageState extends State<LandingPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Research Applications',
+            LocaleProvider.isIndonesian(context)
+                ? 'Berita & Publikasi Riset'
+                : 'Research News',
             style: Theme.of(context).textTheme.displaySmall,
           ),
           const SizedBox(height: 8),
-          Container(width: 40, height: 4, color: AppTheme.primary),
-          const SizedBox(height: 24),
-          Text(
-            'Our platform supports critical research in material science, neutron imaging, and computed tomography analysis.',
-            style: Theme.of(
-              context,
-            ).textTheme.bodyMedium?.copyWith(color: AppTheme.textMuted),
+          Container(
+            width: 40,
+            height: 3.5,
+            decoration: const BoxDecoration(
+              color: AppColors.tealAccent,
+              borderRadius: AppRadius.pillBorder,
+            ),
           ),
-
-          // Renders nothing until an administrator publishes something, so
-          // the section reads exactly as before on a fresh install.
-          const SizedBox(height: 32),
+          const SizedBox(height: 18),
           const NewsSection(),
         ],
       ),
     );
   }
 
+  // ------------------------------------------------------------------ JOIN TAB
   Widget _buildJoinSection(BuildContext context) {
     final isDesktop = _isDesktop(context);
 
     return Container(
       color: AppTheme.background,
-      padding: _sectionPadding(context),
+      padding: EdgeInsets.symmetric(
+        horizontal: _isMobile(context) ? 16 : 40,
+        vertical: _isMobile(context) ? 16 : 32,
+      ),
       child: isDesktop
           ? Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(flex: 5, child: _buildJoinCopy(context)),
-                const SizedBox(width: 48),
-                Expanded(flex: 7, child: _buildJoinForm(context)),
+                Expanded(flex: 4, child: _buildJoinCopy(context)),
+                const SizedBox(width: 40),
+                Expanded(flex: 8, child: _buildJoinForm(context)),
               ],
             )
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _buildJoinCopy(context),
-                const SizedBox(height: 40),
+                const SizedBox(height: 12),
                 _buildJoinForm(context),
               ],
             ),
@@ -705,34 +759,21 @@ class _LandingPageState extends State<LandingPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Join Research', style: Theme.of(context).textTheme.displaySmall),
-        const SizedBox(height: 8),
-        Container(width: 40, height: 4, color: AppTheme.primary),
-        const SizedBox(height: 24),
         Text(
-          'Request access to the neural network portal. Eligibility is currently restricted to registered BRIN researchers, affiliated academic staff, and approved data science graduate students.',
-          style: Theme.of(
+          LocaleProvider.tr(
             context,
-          ).textTheme.bodyMedium?.copyWith(color: AppTheme.textMuted),
-        ),
-        const SizedBox(height: 32),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: AppTheme.accentLight,
-            border: Border.all(color: AppTheme.accent),
+            id: 'Ajukan Akses Riset',
+            en: 'Join Research',
           ),
-          child: Row(
-            children: [
-              const Icon(Icons.info, color: AppTheme.accent),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Access requests are reviewed weekly by the IT Administration board.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
-            ],
+          style: Theme.of(context).textTheme.headlineLarge,
+        ),
+        const SizedBox(height: 6),
+        Container(
+          width: 36,
+          height: 3,
+          decoration: const BoxDecoration(
+            color: AppColors.crimsonAccent,
+            borderRadius: AppRadius.pillBorder,
           ),
         ),
       ],
@@ -741,18 +782,18 @@ class _LandingPageState extends State<LandingPage> {
 
   Widget _buildJoinForm(BuildContext context) {
     return Container(
-      padding: EdgeInsets.all(_isMobile(context) ? 24 : 40),
+      padding: EdgeInsets.all(_isMobile(context) ? 14 : 24),
       decoration: BoxDecoration(
-        color: AppTheme.surface,
-        border: Border.all(color: AppTheme.border),
+        color: AppColors.surfaceCard,
+        borderRadius: AppRadius.cardBorder,
+        border: Border.all(color: AppColors.borderSubtle),
       ),
       child: _submitted ? _buildSubmitted(context) : _buildFormFields(context),
     );
   }
 
-  /// Replaces the form once a request goes through, so the applicant is not
-  /// left wondering whether it worked and sending it again.
   Widget _buildSubmitted(BuildContext context) {
+    final isId = LocaleProvider.isIndonesian(context);
     return Column(
       children: [
         const Icon(
@@ -762,13 +803,14 @@ class _LandingPageState extends State<LandingPage> {
         ),
         const SizedBox(height: 16),
         Text(
-          'Request received',
+          isId ? 'Permintaan diterima' : 'Request received',
           style: Theme.of(context).textTheme.headlineSmall,
         ),
         const SizedBox(height: 8),
         Text(
-          'An administrator will review it and send your account details to '
-          '${_emailController.text.trim()}.',
+          isId
+              ? 'Administrator akan meninjau permohonan dan mengirim detail akun ke ${_emailController.text.trim()}.'
+              : 'An administrator will review it and send your account details to ${_emailController.text.trim()}.',
           textAlign: TextAlign.center,
           style: Theme.of(
             context,
@@ -780,73 +822,142 @@ class _LandingPageState extends State<LandingPage> {
             _submitted = false;
             _joinError = null;
           }),
-          child: const Text('SUBMIT ANOTHER'),
+          child: Text(isId ? 'KIRIM LAGI' : 'SUBMIT ANOTHER'),
         ),
       ],
     );
   }
 
   Widget _buildFormFields(BuildContext context) {
+    final isId = LocaleProvider.isIndonesian(context);
     return Form(
       key: _joinFormKey,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildFormField(
-            context,
-            'First Name',
-            controller: _firstNameController,
-            validator: (v) => (v == null || v.trim().isEmpty)
-                ? 'First name is required'
-                : null,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _buildFormField(
+                  context,
+                  LocaleProvider.of(context, 'col.firstName'),
+                  controller: _firstNameController,
+                  hint: LocaleProvider.of(context, 'col.firstName'),
+                  validator: (v) => (v == null || v.trim().isEmpty)
+                      ? (isId ? 'Wajib diisi' : 'Required')
+                      : null,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _buildFormField(
+                  context,
+                  LocaleProvider.of(context, 'col.lastName'),
+                  controller: _lastNameController,
+                  hint: LocaleProvider.of(context, 'col.lastName'),
+                  validator: (v) => (v == null || v.trim().isEmpty)
+                      ? (isId ? 'Wajib diisi' : 'Required')
+                      : null,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 10),
           _buildFormField(
             context,
-            'Last Name',
-            controller: _lastNameController,
-            validator: (v) => (v == null || v.trim().isEmpty)
-                ? 'Last name is required'
-                : null,
-          ),
-          const SizedBox(height: 24),
-          _buildFormField(
-            context,
-            'Institutional Email',
+            isId ? 'Email Institusi' : 'Institutional Email',
             controller: _emailController,
             keyboardType: TextInputType.emailAddress,
+            hint: isId ? 'nama@brin.go.id' : 'name@brin.go.id',
             validator: (v) {
-              if (v == null || v.trim().isEmpty) return 'Email is required';
+              if (v == null || v.trim().isEmpty) {
+                return isId ? 'Email wajib diisi' : 'Email is required';
+              }
               if (!v.contains('@') || !v.contains('.')) {
-                return 'Enter a valid email address';
+                return isId
+                    ? 'Masukkan format email yang valid'
+                    : 'Enter a valid email address';
               }
               return null;
             },
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 10),
           _buildFormField(
             context,
-            'Department / Institution',
+            isId ? 'Nomor Telepon' : 'Phone Number',
+            controller: _phoneController,
+            keyboardType: TextInputType.phone,
+            hint: '+6281234567890',
+            validator: (v) {
+              final value = v?.trim() ?? '';
+              if (value.isEmpty) {
+                return isId
+                    ? 'Nomor telepon wajib diisi'
+                    : 'Phone number is required';
+              }
+              if (value.replaceAll(RegExp(r'[^0-9+]'), '').length < 8) {
+                return isId
+                    ? 'Masukkan nomor telepon yang valid'
+                    : 'Enter a valid phone number';
+              }
+              return null;
+            },
+          ),
+          const SizedBox(height: 10),
+          _buildFormField(
+            context,
+            isId ? 'Departemen / Institusi' : 'Department / Institution',
             controller: _institutionController,
+            hint: isId ? 'Unit / Institusi' : 'Department / Institution',
             validator: (v) => (v == null || v.trim().isEmpty)
-                ? 'Institution is required'
+                ? (isId ? 'Institusi wajib diisi' : 'Institution is required')
                 : null,
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 10),
           _buildFormField(
             context,
-            'What do you plan to use it for?',
+            isId ? 'Tujuan Riset (opsional)' : 'Research Purpose (optional)',
             controller: _reasonController,
-            hint: 'Optional, but it speeds up review',
-            maxLines: 3,
+            hint: isId
+                ? 'Tujuan riset (opsional)'
+                : 'Research purpose (optional)',
+            maxLines: 2,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                isId ? 'Menyetujui ' : 'By submitting, you agree to the ',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  fontSize: 11.5,
+                  color: AppTheme.textMuted,
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: AppTextStyles.urbanist(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                onPressed: () => showPrivacyPolicyDialog(context),
+                child: Text(LocaleProvider.of(context, 'nav.privacy')),
+              ),
+            ],
           ),
 
           if (_joinError != null) ...[
-            const SizedBox(height: 20),
+            const SizedBox(height: 10),
             Container(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: AppTheme.errorLight,
+                borderRadius: AppRadius.inputBorder,
                 border: Border.all(color: AppTheme.error),
               ),
               child: Row(
@@ -854,10 +965,10 @@ class _LandingPageState extends State<LandingPage> {
                 children: [
                   const Icon(
                     Icons.error_outline,
-                    size: 18,
+                    size: 16,
                     color: AppTheme.error,
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       _joinError!,
@@ -869,22 +980,22 @@ class _LandingPageState extends State<LandingPage> {
             ),
           ],
 
-          const SizedBox(height: 32),
+          const SizedBox(height: 14),
           ElevatedButton(
             onPressed: _submitting ? null : _submitJoinRequest,
             style: ElevatedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 20),
+              padding: const EdgeInsets.symmetric(vertical: 12),
             ),
             child: _submitting
                 ? const SizedBox(
-                    width: 18,
-                    height: 18,
+                    width: 16,
+                    height: 16,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
                       color: Colors.white,
                     ),
                   )
-                : const Text('SUBMIT REQUEST'),
+                : Text(isId ? 'KIRIM PERMINTAAN' : 'SUBMIT REQUEST'),
           ),
         ],
       ),
@@ -904,6 +1015,7 @@ class _LandingPageState extends State<LandingPage> {
         firstName: _firstNameController.text.trim(),
         lastName: _lastNameController.text.trim(),
         email: _emailController.text.trim(),
+        phone: _phoneController.text.trim(),
         institution: _institutionController.text.trim(),
         reason: _reasonController.text,
       );
@@ -917,8 +1029,6 @@ class _LandingPageState extends State<LandingPage> {
       if (!mounted) return;
       setState(() {
         _submitting = false;
-        // The server writes these for the applicant -- an account that already
-        // exists, or a request already queued -- so show them unchanged.
         _joinError = e.message;
       });
     }
@@ -938,61 +1048,402 @@ class _LandingPageState extends State<LandingPage> {
       children: [
         Text(
           label.toUpperCase(),
-          style: Theme.of(context).textTheme.labelMedium,
+          style: AppTextStyles.urbanist(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+            color: AppColors.textMuted,
+            letterSpacing: 0.5,
+          ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 4),
         TextFormField(
           controller: controller,
           validator: validator,
           keyboardType: keyboardType,
           maxLines: maxLines,
-          decoration: InputDecoration(hintText: hint ?? label),
+          style: AppTextStyles.urbanist(
+            fontSize: 13,
+            fontWeight: FontWeight.w500,
+            color: AppColors.textPrimary,
+          ),
+          decoration: InputDecoration(
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 10,
+            ),
+            hintText: hint ?? label,
+            hintStyle: AppTextStyles.urbanist(
+              fontSize: 12.5,
+              color: AppColors.textMuted,
+            ),
+          ),
         ),
       ],
     );
   }
 
   Widget _buildFooter(BuildContext context) {
-    final isDesktop = _isDesktop(context);
-
-    final copyright = Text(
-      '© 2026 BRIN Research Portal. All rights reserved.',
-      style: Theme.of(context).textTheme.bodySmall,
-    );
-
-    // Wrap, not Row: three text buttons do not fit beside the copyright line
-    // on a phone. This was the source of the ~579px horizontal overflow.
-    final links = Wrap(
-      children: [
-        TextButton(onPressed: () {}, child: const Text('Privacy Policy')),
-        TextButton(onPressed: () {}, child: const Text('Terms of Service')),
-        TextButton(
-          onPressed: () => showPublicMessageSheet(context),
-          child: const Text('Support'),
-        ),
-      ],
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final linkStyle = TextButton.styleFrom(
+      foregroundColor: AppColors.navyPrimary,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      minimumSize: Size.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: AppTextStyles.urbanist(
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+      ),
     );
 
     return Container(
-      color: AppTheme.surface,
-      padding: EdgeInsets.symmetric(
-        horizontal: _isMobile(context) ? 20 : 40,
-        vertical: 32,
+      key: const Key('landing-footer'),
+      width: double.infinity,
+      decoration: const BoxDecoration(
+        color: AppTheme.surface,
+        border: Border(top: BorderSide(color: AppColors.borderSubtle)),
       ),
-      child: isDesktop
-          // Flexible keeps the copyright from pushing the links off the edge
-          // in the 1000-1200px band, where both only just fit.
-          ? Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Flexible(child: copyright),
-                links,
-              ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [links, const SizedBox(height: 12), copyright],
+      padding: EdgeInsets.fromLTRB(
+        _isMobile(context) ? 16 : 40,
+        12,
+        _isMobile(context) ? 16 : 40,
+        12 + bottomInset,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Image.asset(
+                'assets/branding/brin_logo.png',
+                width: 18,
+                height: 18,
+                fit: BoxFit.contain,
+                semanticLabel: 'Logo BRIN',
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'BRIN · DeepCT-AI',
+                style: AppTextStyles.urbanist(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.navyPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            children: [
+              TextButton(
+                style: linkStyle,
+                onPressed: () => showPrivacyPolicyDialog(context),
+                child: Text(LocaleProvider.of(context, 'nav.privacy')),
+              ),
+              Text(
+                '·',
+                style: AppTextStyles.urbanist(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.borderStrong,
+                ),
+              ),
+              TextButton(
+                style: linkStyle,
+                onPressed: () => showPublicMessageSheet(context),
+                child: Text(LocaleProvider.of(context, 'chat.supportThread')),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            LocaleProvider.tr(
+              context,
+              id: '© 2026 BRIN · Platform DeepCT-AI. Hak cipta dilindungi.',
+              en: '© 2026 BRIN · DeepCT-AI Platform. All rights reserved.',
             ),
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              fontSize: 11,
+              color: AppColors.textMuted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Horizontal swipeable slider for "About the Models" so feature highlights
+/// stay compact instead of stacking tall cards vertically.
+class _AboutModelSlider extends StatefulWidget {
+  final bool isMobile;
+
+  const _AboutModelSlider({required this.isMobile});
+
+  @override
+  State<_AboutModelSlider> createState() => _AboutModelSliderState();
+}
+
+class _AboutModelSliderState extends State<_AboutModelSlider> {
+  static const List<
+    ({
+      IconData icon,
+      String tagId,
+      String tagEn,
+      String titleId,
+      String titleEn,
+      String descId,
+      String descEn,
+    })
+  >
+  _slides = [
+    (
+      icon: Icons.analytics_outlined,
+      tagId: '01 · AKURASI',
+      tagEn: '01 · ACCURACY',
+      titleId: 'Analisis Presisi Tinggi',
+      titleEn: 'High-Fidelity Analysis',
+      descId:
+          'Jalankan arsitektur neural tervalidasi untuk interpolasi frame CT, peningkatan sinogram, dan riset pencitraan ilmiah yang terukur.',
+      descEn:
+          'Deploy validated neural architectures for CT frame interpolation, sinogram enhancement, and reproducible scientific imaging tasks.',
+    ),
+    (
+      icon: Icons.security_rounded,
+      tagId: '02 · KEAMANAN',
+      tagEn: '02 · SECURITY',
+      titleId: 'Lingkungan Terisolasi',
+      titleEn: 'Sanctioned Environment',
+      descId:
+          'Seluruh pemrosesan berjalan pada klaster komputasi internal BRIN sesuai kebijakan tata kelola dan keamanan data riset.',
+      descEn:
+          'All data processing occurs within BRIN\'s secure computational clusters, ensuring compliance with institutional data governance policies.',
+    ),
+    (
+      icon: Icons.integration_instructions_outlined,
+      tagId: '03 · EFISIENSI',
+      tagEn: '03 · EFFICIENCY',
+      titleId: 'Alur Kerja Ringkas',
+      titleEn: 'Streamlined Workflow',
+      descId:
+          'Unggah dataset tomografi berukuran besar dengan transfer bertahap yang dapat dilanjutkan otomatis beserta metrik hasil terstruktur.',
+      descEn:
+          'Upload large tomography datasets with resumable chunk transfers and receive structured readouts of model confidence and metrics.',
+    ),
+  ];
+
+  late PageController _controller;
+  int _currentIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = PageController(viewportFraction: widget.isMobile ? 0.92 : 0.86);
+  }
+
+  @override
+  void didUpdateWidget(covariant _AboutModelSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isMobile != widget.isMobile) {
+      final previousPage = _currentIndex;
+      _controller.dispose();
+      _controller = PageController(
+        initialPage: previousPage,
+        viewportFraction: widget.isMobile ? 0.92 : 0.86,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _goTo(int index) {
+    final target = index.clamp(0, _slides.length - 1);
+    _controller.animateToPage(
+      target,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: const Key('about-model-slider'),
+      children: [
+        SizedBox(
+          height: widget.isMobile ? 236 : 220,
+          child: PageView.builder(
+            controller: _controller,
+            padEnds: false,
+            itemCount: _slides.length,
+            onPageChanged: (index) => setState(() => _currentIndex = index),
+            itemBuilder: (context, index) {
+              final slide = _slides[index];
+              return Padding(
+                padding: EdgeInsets.only(
+                  right: index == _slides.length - 1 ? 0 : 12,
+                ),
+                child: Container(
+                  padding: const EdgeInsets.all(22),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceCard,
+                    borderRadius: AppRadius.cardBorder,
+                    border: Border.all(color: AppColors.borderSubtle),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.navyPrimary.withValues(alpha: 0.04),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: const BoxDecoration(
+                              color: AppColors.navySoft,
+                              borderRadius: AppRadius.inputBorder,
+                            ),
+                            child: Icon(
+                              slide.icon,
+                              size: 24,
+                              color: AppColors.navyPrimary,
+                            ),
+                          ),
+                          const Spacer(),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: const BoxDecoration(
+                              color: AppColors.crimsonSoft,
+                              borderRadius: AppRadius.pillBorder,
+                            ),
+                            child: Text(
+                              LocaleProvider.isIndonesian(context)
+                                  ? slide.tagId
+                                  : slide.tagEn,
+                              style: AppTextStyles.outfit(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.crimsonAccent,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        LocaleProvider.isIndonesian(context)
+                            ? slide.titleId
+                            : slide.titleEn,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.headlineMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      Expanded(
+                        child: Text(
+                          LocaleProvider.isIndonesian(context)
+                              ? slide.descId
+                              : slide.descEn,
+                          maxLines: 4,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: AppTheme.textMuted,
+                            height: 1.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                for (var i = 0; i < _slides.length; i++)
+                  GestureDetector(
+                    onTap: () => _goTo(i),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      margin: const EdgeInsets.only(right: 6),
+                      width: _currentIndex == i ? 24 : 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: _currentIndex == i
+                            ? AppColors.navyPrimary
+                            : AppColors.borderStrong,
+                        borderRadius: AppRadius.pillBorder,
+                      ),
+                    ),
+                  ),
+                const SizedBox(width: 8),
+                Text(
+                  '${_currentIndex + 1} / ${_slides.length}',
+                  style: AppTextStyles.tabular(
+                    fontSize: 12,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                IconButton(
+                  key: const Key('about-slide-prev'),
+                  tooltip: LocaleProvider.tr(
+                    context,
+                    id: 'Sebelumnya',
+                    en: 'Previous',
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _currentIndex > 0
+                      ? () => _goTo(_currentIndex - 1)
+                      : null,
+                  icon: const Icon(Icons.chevron_left_rounded, size: 22),
+                ),
+                IconButton(
+                  key: const Key('about-slide-next'),
+                  tooltip: LocaleProvider.tr(
+                    context,
+                    id: 'Berikutnya',
+                    en: 'Next',
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _currentIndex < _slides.length - 1
+                      ? () => _goTo(_currentIndex + 1)
+                      : null,
+                  icon: const Icon(Icons.chevron_right_rounded, size: 22),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

@@ -64,11 +64,42 @@ function downloadWorker(): Promise<ServiceWorker> {
   return workerReady;
 }
 
+/** Direct browser attachment download fallback for non-HTTPS origins (e.g. HTTP NetBird Mesh). */
+function triggerDirectSignedDownload(url: string, filename: string): void {
+  const frameName = `prediction-direct-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  const downloadFrame = document.createElement("iframe");
+  downloadFrame.name = frameName;
+  downloadFrame.hidden = true;
+  downloadFrame.title = "Prediction archive download";
+  document.body.append(downloadFrame);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.target = frameName;
+  anchor.hidden = true;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  // Keep the hidden target briefly so the browser hands off the attachment stream, then remove it.
+  setTimeout(() => downloadFrame.remove(), 60_000);
+}
+
 /** Resolve when the browser begins receiving a validated archive stream. */
 export async function startPredictionDownload(path: string): Promise<void> {
   const match = DOWNLOAD_PATH.exec(path);
   if (!match) throw new Error("Invalid prediction download path.");
-  if (typeof navigator === "undefined" || !("serviceWorker" in navigator) || typeof MessageChannel === "undefined") throw new Error("This browser cannot start the download worker.");
+  const hasServiceWorker =
+    typeof navigator !== "undefined" &&
+    "serviceWorker" in navigator &&
+    typeof MessageChannel !== "undefined";
+  const canDirectFallback =
+    !hasServiceWorker &&
+    typeof window !== "undefined" &&
+    typeof document !== "undefined" &&
+    window.isSecureContext === false;
+  if (!hasServiceWorker && !canDirectFallback) {
+    throw new Error("This browser cannot start the download worker.");
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), START_TIMEOUT);
   let payload;
@@ -79,6 +110,17 @@ export async function startPredictionDownload(path: string): Promise<void> {
   } finally { clearTimeout(timer); }
   const { url, filename } = payload?.data ?? {};
   if (typeof url !== "string" || filename !== `${match[2]}_${match[1]}.zip`) throw new Error("Invalid download response.");
+  // On non-HTTPS LAN/NetBird origins (`window.isSecureContext === false`), browsers disable
+  // Service Workers. Fall back to a direct signed attachment navigation served by Caddy/Laravel.
+  if (canDirectFallback) {
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { throw new Error("Invalid download link."); }
+    if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) {
+      throw new Error("Invalid download link.");
+    }
+    triggerDirectSignedDownload(url, filename);
+    return;
+  }
   const worker = await downloadWorker();
   if (activeDownloads.size >= MAX_ACTIVE_DOWNLOADS) throw new Error("Too many active downloads. Please wait for one to finish.");
   const channel = new MessageChannel();

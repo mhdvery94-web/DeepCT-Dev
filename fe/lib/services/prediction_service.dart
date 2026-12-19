@@ -45,10 +45,16 @@ class PredictionService {
     int page = 1,
     int perPage = 15,
     String? status,
+    String? search,
   }) async {
     final body = await _api.get(
       ApiConfig.predictions,
-      query: {'page': page, 'per_page': perPage, 'status': status},
+      query: {
+        'page': page,
+        'per_page': perPage,
+        'status': status,
+        'search': search,
+      },
     );
 
     final items = (body['data'] as List? ?? [])
@@ -152,12 +158,14 @@ class PredictionService {
     required ArchiveSource source,
     required int modelId,
     void Function(double progress)? onProgress,
+    CancelToken? cancelToken,
   }) async {
     if (source.length < directUploadLimit) {
       return _uploadDirect(
         source: source,
         modelId: modelId,
         onProgress: onProgress,
+        cancelToken: cancelToken,
       );
     }
 
@@ -165,6 +173,7 @@ class PredictionService {
       source: source,
       modelId: modelId,
       onProgress: onProgress,
+      cancelToken: cancelToken,
     );
   }
 
@@ -172,6 +181,7 @@ class PredictionService {
     required ArchiveSource source,
     required int modelId,
     void Function(double progress)? onProgress,
+    CancelToken? cancelToken,
   }) async {
     final bytes = await source.read(0, source.length);
     final form = FormData.fromMap({
@@ -182,6 +192,7 @@ class PredictionService {
     final body = await _api.sendMultipart(
       ApiConfig.predictions,
       data: form,
+      cancelToken: cancelToken,
       onSendProgress: (sent, total) {
         if (total > 0) onProgress?.call(sent / total);
       },
@@ -198,9 +209,11 @@ class PredictionService {
     required ArchiveSource source,
     required int modelId,
     void Function(double progress)? onProgress,
+    CancelToken? cancelToken,
   }) async {
     final start = await _api.post(
       ApiConfig.predictionUploads,
+      cancelToken: cancelToken,
       data: {
         'model_id': modelId,
         'total_size': source.length,
@@ -231,6 +244,7 @@ class PredictionService {
       source: source,
       from: 0,
       onProgress: onProgress,
+      cancelToken: cancelToken,
     );
   }
 
@@ -243,6 +257,7 @@ class PredictionService {
     required PendingUpload pending,
     required ArchiveSource source,
     void Function(double progress)? onProgress,
+    CancelToken? cancelToken,
   }) async {
     if (!pending.matches(size: source.length, digest: await digestOf(source))) {
       throw const ApiException(
@@ -253,6 +268,7 @@ class PredictionService {
 
     final status = await _api.get(
       '${ApiConfig.predictionUploads}/${pending.uploadId}',
+      cancelToken: cancelToken,
     );
     final data = Map<String, dynamic>.from(status['data'] as Map);
 
@@ -267,6 +283,7 @@ class PredictionService {
       source: source,
       from: received,
       onProgress: onProgress,
+      cancelToken: cancelToken,
     );
   }
 
@@ -281,12 +298,19 @@ class PredictionService {
     required ArchiveSource source,
     required int from,
     void Function(double progress)? onProgress,
+    CancelToken? cancelToken,
   }) async {
     final total = source.length;
     var offset = from;
 
     try {
       while (offset < total) {
+        if (cancelToken?.isCancelled == true) {
+          throw const ApiException(
+            'Proses dibatalkan oleh pengguna.',
+            errorCode: 'cancelled',
+          );
+        }
         final end = (offset + chunkSize).clamp(0, total);
         final slice = await source.read(offset, end);
 
@@ -301,6 +325,7 @@ class PredictionService {
             await _api.sendMultipart(
               '${ApiConfig.predictionUploads}/$uploadId',
               method: 'PATCH',
+              cancelToken: cancelToken,
               data: FormData.fromMap({
                 'offset': offset,
                 'chunk': MultipartFile.fromBytes(slice, filename: 'chunk'),
@@ -315,7 +340,11 @@ class PredictionService {
             accepted = true;
             break;
           } on ApiException catch (e) {
-            if (attempt >= _chunkAttempts || !_isRetryable(e)) rethrow;
+            if (e.errorCode == 'cancelled' ||
+                attempt >= _chunkAttempts ||
+                !_isRetryable(e)) {
+              rethrow;
+            }
 
             await Future<void>.delayed(Duration(seconds: attempt));
 
@@ -336,6 +365,8 @@ class PredictionService {
 
       final body = await _api.post(
         '${ApiConfig.predictionUploads}/$uploadId/finalize',
+        receiveTimeout: const Duration(minutes: 5),
+        cancelToken: cancelToken,
       );
 
       await _store.clear();
@@ -344,11 +375,11 @@ class PredictionService {
         Map<String, dynamic>.from(body['data'] as Map),
       );
     } on ApiException catch (e) {
-      // A dropped connection is worth resuming, so the session is left alone
-      // and the record kept. Anything the server refused outright will refuse
-      // again, so that session is thrown away rather than left to rot until
-      // the hourly sweep.
-      if (!_isTransient(e)) await discardPending();
+      // A dropped connection or user cancellation keeps the resumable session;
+      // server refusals (4xx) discard it immediately.
+      if (e.errorCode != 'cancelled' && !_isTransient(e)) {
+        await discardPending();
+      }
       rethrow;
     }
   }

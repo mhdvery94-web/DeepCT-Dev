@@ -56,10 +56,16 @@ class AdminModelService {
     int page = 1,
     int perPage = 15,
     String? status,
+    String? search,
   }) async {
     final body = await _api.get(
       ApiConfig.adminModels,
-      query: {'page': page, 'per_page': perPage, 'status': status},
+      query: {
+        'page': page,
+        'per_page': perPage,
+        'status': status,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+      },
     );
 
     final items = (body['data'] as List? ?? [])
@@ -155,6 +161,16 @@ class AdminModelService {
     final data = Map<String, dynamic>.from(body['data'] as Map);
     final v = data['is_active'];
     return v == 1 || v == true || v == '1';
+  }
+
+  /// POST /admin/model-uploads/sync — synchronize catalog with GPU worker.
+  Future<String> syncCatalog() async {
+    final body = await _api.post(
+      '${ApiConfig.adminModelUploads}/sync',
+      data: const {},
+      receiveTimeout: const Duration(seconds: 45),
+    );
+    return body['message']?.toString() ?? 'Catalog synchronized.';
   }
 
   /// POST /admin/models/{id}/health-check

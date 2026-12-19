@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Models\AnalysisRecord;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Redis;
 
 /**
  * Answers "is anything actually consuming the queue?"
@@ -34,34 +36,107 @@ class QueueHealth
      */
     public function inspect(): array
     {
-        $waiting = DB::table('jobs')->where('queue', 'default')->whereNull('reserved_at')->count();
+        $defaultConnection = (string) config('queue.default', 'database');
+        $driver = (string) config("queue.connections.{$defaultConnection}.driver", $defaultConnection);
+        $queueName = (string) config("queue.connections.{$defaultConnection}.queue", 'default');
 
+        if ($driver === 'redis') {
+            return $this->inspectRedis($defaultConnection, $queueName);
+        }
+
+        // Database queue (and test environments using `sync` while seeding `jobs`
+        // directly, as in QueueHealthTest) inspect the `jobs` table first.
+        $table = (string) config("queue.connections.{$defaultConnection}.table", config('queue.connections.database.table', 'jobs'));
+        $queueName = (string) config("queue.connections.{$defaultConnection}.queue", config('queue.connections.database.queue', 'default'));
+
+        try {
+            $waiting = DB::table($table)->where('queue', $queueName)->whereNull('reserved_at')->count();
+            if ($waiting === 0) {
+                return ['stalled' => false, 'waiting' => 0, 'oldest_wait_seconds' => 0];
+            }
+
+            $oldest = (int) DB::table($table)
+                ->where('queue', $queueName)
+                ->whereNull('reserved_at')
+                ->min('available_at');
+
+            $waited = max(0, time() - $oldest);
+
+            $busy = DB::table($table)->where('queue', $queueName)->whereNotNull('reserved_at')->exists();
+
+            return [
+                'stalled' => !$busy && $waited >= self::STALL_SECONDS,
+                'waiting' => $waiting,
+                'oldest_wait_seconds' => $waited,
+            ];
+        } catch (\Throwable) {
+            return $this->inspectFallbackRecords();
+        }
+    }
+
+    /**
+     * Inspect Redis queue lists (`queues:{q}` and `queues:{q}:reserved`) so
+     * QueueHealth stays accurate when QUEUE_CONNECTION=redis.
+     *
+     * @return array{stalled: bool, waiting: int, oldest_wait_seconds: int}
+     */
+    private function inspectRedis(string $connectionName, string $queueName): array
+    {
+        try {
+            $redisConn = (string) config("queue.connections.{$connectionName}.connection", 'default');
+            $redis = Redis::connection($redisConn);
+            $readyKey = "queues:{$queueName}";
+            $reservedKey = "queues:{$queueName}:reserved";
+
+            $waiting = (int) $redis->llen($readyKey);
+            if ($waiting === 0) {
+                return ['stalled' => false, 'waiting' => 0, 'oldest_wait_seconds' => 0];
+            }
+
+            $busy = (int) $redis->zcard($reservedKey) > 0
+                || AnalysisRecord::where('status', 'processing')->exists();
+
+            $waited = 0;
+            $oldestRaw = $redis->lindex($readyKey, 0);
+            if (is_string($oldestRaw) && $oldestRaw !== '') {
+                $decoded = json_decode($oldestRaw, true);
+                if (is_array($decoded) && isset($decoded['pushedAt'])) {
+                    $waited = max(0, (int) floor(microtime(true) - (float) $decoded['pushedAt']));
+                }
+            }
+            if ($waited === 0) {
+                $oldestPending = AnalysisRecord::where('status', 'pending')
+                    ->orderByRaw('COALESCE(queued_at, created_at) ASC')
+                    ->first(['queued_at', 'created_at']);
+                if ($oldestPending) {
+                    $ref = $oldestPending->queued_at ?? $oldestPending->created_at;
+                    $waited = $ref ? max(0, (int) now()->diffInSeconds($ref, absolute: true)) : 0;
+                }
+            }
+
+            return [
+                'stalled' => !$busy && $waited >= self::STALL_SECONDS,
+                'waiting' => $waiting,
+                'oldest_wait_seconds' => $waited,
+            ];
+        } catch (\Throwable) {
+            return $this->inspectFallbackRecords();
+        }
+    }
+
+    /** @return array{stalled: bool, waiting: int, oldest_wait_seconds: int} */
+    private function inspectFallbackRecords(): array
+    {
+        $waiting = AnalysisRecord::where('status', 'pending')->count();
         if ($waiting === 0) {
             return ['stalled' => false, 'waiting' => 0, 'oldest_wait_seconds' => 0];
         }
-
-        // `available_at` is a unix timestamp on the jobs table.
-        $oldest = (int) DB::table('jobs')
-            ->where('queue', 'default')
-            ->whereNull('reserved_at')
-            ->min('available_at');
-
-        $waited = max(0, time() - $oldest);
-
-        // A reserved job is a worker with its hands full, and that is the
-        // ordinary state of a busy queue rather than a broken one. Without
-        // this check a single worker part-way through a two-minute
-        // interpolation made every job behind it look abandoned, and the
-        // platform told researchers nothing had picked their work up while it
-        // was in fact working through their backlog. Crying wolf here is worse
-        // than saying nothing: the one time the message is true, it has
-        // already been taught to be ignored.
-        //
-        // Not proof of life for ever — a worker killed mid-job leaves its row
-        // reserved, which is what `--timeout` and `queue:retry` exist for. It
-        // is proof that *something claimed work*, which is the question being
-        // asked here.
-        $busy = DB::table('jobs')->where('queue', 'default')->whereNotNull('reserved_at')->exists();
+        $busy = AnalysisRecord::where('status', 'processing')->exists();
+        $oldest = AnalysisRecord::where('status', 'pending')
+            ->orderByRaw('COALESCE(queued_at, created_at) ASC')
+            ->first(['queued_at', 'created_at']);
+        $ref = $oldest?->queued_at ?? $oldest?->created_at;
+        $waited = $ref ? max(0, (int) now()->diffInSeconds($ref, absolute: true)) : 0;
 
         return [
             'stalled' => !$busy && $waited >= self::STALL_SECONDS,
@@ -91,7 +166,7 @@ class QueueHealth
 
         return "Nothing has picked this job up for {$minutes} minute(s). "
             . 'The processing worker is probably not running — an administrator '
-            . 'needs to start it with `npm run serve:all` in the backend folder.';
+            . 'needs to restart the queue worker (e.g. `pm2 restart deepct-app` or `npm run serve:all`).';
     }
 
     /**

@@ -127,8 +127,8 @@ class ModelUploadService {
     if (!name.endsWith('.h5') && !name.endsWith('.keras')) {
       throw StateError('Pilih file .h5 / .keras.');
     }
-    if (source.length < 8 || source.length > maxBytes) {
-      throw StateError('Ukuran model maksimum 10 GiB.');
+    if (source.length < 8) {
+      throw StateError('File bobot model kosong atau tidak valid.');
     }
     final signature = await source.read(0, 8);
     final expected = name.endsWith('.h5')

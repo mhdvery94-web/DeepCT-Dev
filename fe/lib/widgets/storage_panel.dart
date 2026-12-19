@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/storage_report.dart';
 import '../services/api_client.dart';
+import '../services/locale_provider.dart';
 import '../theme/app_theme.dart';
 
 /// Free space on the results volume, for the admin console.
@@ -51,7 +52,48 @@ class _StoragePanelState extends State<StoragePanel> {
   @override
   Widget build(BuildContext context) {
     final report = _report;
-    if (report == null || _failed) return const SizedBox.shrink();
+    if (_failed && report == null) {
+      return Container(
+        key: const Key('storage-panel-error'),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: AppTheme.surface,
+          borderRadius: AppRadius.cardBorder,
+          border: Border.all(color: AppTheme.border),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.storage_rounded, size: 18, color: AppTheme.textMuted),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                LocaleProvider.trFallbackEn(
+                  context,
+                  id: 'Status penyimpanan belum dapat dimuat.',
+                  en: 'Unable to load storage status.',
+                ),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            TextButton(
+              onPressed: () {
+                setState(() => _failed = false);
+                _load();
+              },
+              child: Text(
+                LocaleProvider.trFallbackEn(
+                  context,
+                  id: 'COBA LAGI',
+                  en: 'RETRY',
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (report == null) return const SizedBox.shrink();
 
     final theme = Theme.of(context);
     final fraction = report.usedFraction;
@@ -62,6 +104,7 @@ class _StoragePanelState extends State<StoragePanel> {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppTheme.surface,
+        borderRadius: AppRadius.cardBorder,
         border: Border.all(
           color: report.mounted ? AppTheme.border : AppTheme.error,
         ),
@@ -73,7 +116,11 @@ class _StoragePanelState extends State<StoragePanel> {
             children: [
               Expanded(
                 child: Text(
-                  'STORAGE',
+                  LocaleProvider.trFallbackEn(
+                    context,
+                    id: 'PENYIMPANAN',
+                    en: 'STORAGE',
+                  ),
                   style: theme.textTheme.labelSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                     letterSpacing: 0.8,
@@ -83,7 +130,11 @@ class _StoragePanelState extends State<StoragePanel> {
               ),
               if (report.freeBytes != null)
                 Text(
-                  '${StorageReport.human(report.freeBytes!)} free',
+                  LocaleProvider.trFallbackEn(
+                    context,
+                    id: '${StorageReport.human(report.freeBytes!)} bebas',
+                    en: '${StorageReport.human(report.freeBytes!)} free',
+                  ),
                   style: theme.textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
@@ -101,8 +152,11 @@ class _StoragePanelState extends State<StoragePanel> {
               padding: const EdgeInsets.all(10),
               color: AppTheme.errorLight,
               child: Text(
-                'The results volume is not mounted. Uploads are being refused '
-                'until it is back.',
+                LocaleProvider.trFallbackEn(
+                  context,
+                  id: 'Volume penyimpanan hasil belum ter-mount. Unggahan ditolak sampai volume kembali aktif.',
+                  en: 'The results volume is not mounted. Uploads are being refused until it is back.',
+                ),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: AppTheme.error,
                 ),
@@ -126,8 +180,11 @@ class _StoragePanelState extends State<StoragePanel> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${StorageReport.human(report.usedBytes!)} of '
-              '${StorageReport.human(report.totalBytes!)} used',
+              LocaleProvider.trFallbackEn(
+                context,
+                id: '${StorageReport.human(report.usedBytes!)} dari ${StorageReport.human(report.totalBytes!)} terpakai',
+                en: '${StorageReport.human(report.usedBytes!)} of ${StorageReport.human(report.totalBytes!)} used',
+              ),
               style: theme.textTheme.labelSmall?.copyWith(
                 color: AppTheme.textMuted,
               ),
@@ -141,11 +198,19 @@ class _StoragePanelState extends State<StoragePanel> {
             children: [
               _fact(
                 context,
-                'Predictions ${StorageReport.human(report.predictionBytes)}',
+                LocaleProvider.trFallbackEn(
+                  context,
+                  id: 'Prediksi ${StorageReport.human(report.predictionBytes)}',
+                  en: 'Predictions ${StorageReport.human(report.predictionBytes)}',
+                ),
               ),
               _fact(
                 context,
-                'Kept thumbnails ${StorageReport.human(report.evidenceBytes)}',
+                LocaleProvider.trFallbackEn(
+                  context,
+                  id: 'Thumbnail tersimpan ${StorageReport.human(report.evidenceBytes)}',
+                  en: 'Kept thumbnails ${StorageReport.human(report.evidenceBytes)}',
+                ),
               ),
             ],
           ),
@@ -155,9 +220,11 @@ class _StoragePanelState extends State<StoragePanel> {
             Text(
               // The number that decides whether a full disk is a problem or a
               // Tuesday.
-              '${StorageReport.human(report.reclaimableBytes)} of that is '
-              'prediction output and temporary files, which retention '
-              'reclaims within a day.',
+              LocaleProvider.trFallbackEn(
+                context,
+                id: '${StorageReport.human(report.reclaimableBytes)} merupakan hasil prediksi & berkas sementara yang otomatis dibersihkan oleh retensi.',
+                en: '${StorageReport.human(report.reclaimableBytes)} of that is prediction output and temporary files, which retention reclaims within a day.',
+              ),
               style: theme.textTheme.labelSmall?.copyWith(
                 color: AppTheme.textMuted,
                 height: 1.4,

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/locale_provider.dart';
 import '../theme/app_theme.dart';
 
 /// Centred spinner used while a screen loads its first page of data.
@@ -60,7 +61,13 @@ class ErrorView extends StatelessWidget {
               OutlinedButton.icon(
                 onPressed: onRetry,
                 icon: const Icon(Icons.refresh, size: 16),
-                label: const Text('RETRY'),
+                label: Text(
+                  LocaleProvider.trFallbackEn(
+                    context,
+                    id: 'COBA LAGI',
+                    en: 'RETRY',
+                  ),
+                ),
               ),
             ],
           ],

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fe/services/secure_store.dart';
@@ -54,5 +55,12 @@ void main() {
     SecureStore.debugDelete = (key) async => throw Exception('keystore');
 
     await expectLater(SecureStore.delete('token'), completes);
+  });
+
+  test('a read that stalls forever times out to null instead of hanging startup', () async {
+    SecureStore.debugTimeout = const Duration(milliseconds: 50);
+    SecureStore.debugRead = (key) => Completer<String?>().future;
+
+    expect(await SecureStore.read('auth_token'), isNull);
   });
 }

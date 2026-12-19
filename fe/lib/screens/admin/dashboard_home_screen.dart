@@ -1,50 +1,48 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/activity_log.dart';
-import '../../models/model_info.dart';
-import '../../models/pagination.dart';
-import '../../models/user_model.dart';
-import '../../services/activity_service.dart';
-import '../../services/admin_model_service.dart';
-import '../../services/admin_user_service.dart';
 import '../../services/api_client.dart';
 import '../../services/auth_provider.dart';
+import '../../services/locale_provider.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/storage_panel.dart';
+import '../../widgets/animated_app_icon.dart';
 import '../../widgets/async_state_views.dart';
+import '../../widgets/connection_status_dot.dart';
+import '../../widgets/scale_tap_button.dart';
+import '../../widgets/storage_panel.dart';
+import '../../widgets/user_avatar.dart';
+import '../../widgets/wave_header.dart';
+import 'admin_shell.dart';
 
-/// Landing section of the admin console.
-///
-/// Shows an at-a-glance overview:
-/// - Users, with an active / inactive split
-/// - Models, with an online / offline / trouble split
-/// - How many activities were recorded today
-/// - The 10 most recent activities
+/// Landing section of the Administrator console (`Menu Admin`).
 class DashboardHomeScreen extends StatefulWidget {
-  /// Invoked by the "View all" button so the shell can switch sections.
   final VoidCallback? onViewAllActivities;
+  final ValueChanged<AdminSection>? onNavigate;
+  final VoidCallback? onOpenDrawer;
+  final VoidCallback? onChangePhoto;
+  final Widget? notificationBell;
+  final bool showMobileHeaderBar;
+  final int unreadConversations;
 
-  const DashboardHomeScreen({super.key, this.onViewAllActivities});
+  const DashboardHomeScreen({
+    super.key,
+    this.onViewAllActivities,
+    this.onNavigate,
+    this.onOpenDrawer,
+    this.onChangePhoto,
+    this.notificationBell,
+    this.showMobileHeaderBar = false,
+    this.unreadConversations = 0,
+  });
 
   @override
   State<DashboardHomeScreen> createState() => _DashboardHomeScreenState();
 }
 
 class _DashboardHomeScreenState extends State<DashboardHomeScreen> {
-  final AdminUserService _userService = AdminUserService();
-  final AdminModelService _modelService = AdminModelService();
-  final ActivityService _activityService = ActivityService();
-
-  /// Headline totals come from the server's `pagination.total`; the status
-  /// breakdown is derived from one page of rows. This page size comfortably
-  /// covers the full registry at the platform's current scale.
-  static const int _statsPageSize = 100;
-
-  static final DateFormat _apiDate = DateFormat('yyyy-MM-dd');
-
-  bool _isLoading = true;
+  bool _initialLoading = true;
+  bool _refreshing = false;
   String? _error;
 
   int _totalUsers = 0;
@@ -66,199 +64,500 @@ class _DashboardHomeScreenState extends State<DashboardHomeScreen> {
   }
 
   Future<void> _load() async {
+    if (_refreshing) return;
     setState(() {
-      _isLoading = true;
-      _error = null;
+      _refreshing = true;
+      if (_initialLoading) _error = null;
     });
 
-    final today = _apiDate.format(DateTime.now());
-
     try {
-      // Future.wait runs all four in parallel *and* attaches an error handler
-      // to every one of them. Awaiting them one by one instead would leave the
-      // later futures unobserved if the first threw, turning their failures
-      // into unhandled async errors.
-      final responses = await Future.wait([
-        _userService.list(perPage: _statsPageSize),
-        _modelService.list(perPage: _statsPageSize),
-        _activityService.list(perPage: 10),
-        // Only the total matters here, so ask for the smallest possible page.
-        _activityService.list(perPage: 1, dateFrom: today, dateTo: today),
-      ]);
-
-      final users = responses[0] as PaginatedResult<UserModel>;
-      final models = responses[1] as PaginatedResult<ModelInfo>;
-      final recent = responses[2] as PaginatedResult<ActivityLog>;
-      final todayActivities = responses[3] as PaginatedResult<ActivityLog>;
+      final res = await ApiClient.instance.get('/admin/stats');
+      final data = Map<String, dynamic>.from(res['data'] as Map? ?? {});
+      final rawActivities = (data['recent_activities'] as List? ?? [])
+          .whereType<Map>()
+          .map((e) => ActivityLog.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
 
       if (!mounted) return;
+      final totalUsers = (data['users_total'] as num?)?.toInt() ?? 0;
+      final activeUsers =
+          (data['users_active'] as num?)?.toInt() ?? totalUsers;
+      final inactiveUsers =
+          (data['users_inactive'] as num?)?.toInt() ??
+          (totalUsers - activeUsers).clamp(0, totalUsers);
+
+      final totalModels = (data['models_total'] as num?)?.toInt() ?? 0;
+      final onlineModels =
+          (data['models_healthy'] as num?)?.toInt() ??
+          (data['models_online'] as num?)?.toInt() ??
+          0;
+      final troubleModels = (data['models_trouble'] as num?)?.toInt() ?? 0;
+      final offlineModels =
+          (data['models_offline'] as num?)?.toInt() ??
+          (totalModels - onlineModels - troubleModels).clamp(0, totalModels);
+
       setState(() {
-        _totalUsers = users.pagination.total;
-        _activeUsers = users.items.where((UserModel u) => u.isActive).length;
-        _inactiveUsers = users.items.where((UserModel u) => !u.isActive).length;
+        _totalUsers = totalUsers;
+        _activeUsers = activeUsers;
+        _inactiveUsers = inactiveUsers;
 
-        _totalModels = models.pagination.total;
-        _onlineModels = models.items.where((ModelInfo m) => m.isOnline).length;
-        _offlineModels = models.items
-            .where((ModelInfo m) => m.isOffline)
-            .length;
-        _troubleModels = models.items
-            .where((ModelInfo m) => m.isTrouble)
-            .length;
+        _totalModels = totalModels;
+        _onlineModels = onlineModels;
+        _offlineModels = offlineModels;
+        _troubleModels = troubleModels;
 
-        _recentActivities = recent.items;
-        _todayActivityCount = todayActivities.pagination.total;
+        _recentActivities = rawActivities;
+        _todayActivityCount = (data['activities_today'] as num?)?.toInt() ?? 0;
 
-        _isLoading = false;
+        _initialLoading = false;
+        _refreshing = false;
+        _error = null;
       });
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.message;
-        _isLoading = false;
+        if (_initialLoading) _error = e.message;
+        _initialLoading = false;
+        _refreshing = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (_initialLoading) {
+          _error = LocaleProvider.tr(
+            context,
+            id: 'Gagal memuat dasbor administrator: $e',
+            en: 'Failed to load admin dashboard: $e',
+            listen: false,
+          );
+        }
+        _initialLoading = false;
+        _refreshing = false;
       });
     }
   }
 
-  String get _modelsSubtitle {
+  String _modelsSubtitle(bool isId) {
     final parts = <String>[
       '$_onlineModels online',
       '$_offlineModels offline',
-      if (_troubleModels > 0) '$_troubleModels trouble',
+      if (_troubleModels > 0) '$_troubleModels ${isId ? 'lambat' : 'trouble'}',
     ];
-    return parts.join(', ');
+    return parts.join(' · ');
   }
 
   @override
   Widget build(BuildContext context) {
     final user = context.watch<AuthProvider>().user;
+    final isId = LocaleProvider.isIndonesian(context);
+    final width = MediaQuery.of(context).size.width;
+    final isNarrow = width < 640;
 
-    if (_isLoading) {
-      return const LoadingView(message: 'Loading dashboard...');
+    if (_initialLoading) {
+      return LoadingView(
+        message: isId
+            ? 'Memuat dasbor administrator…'
+            : 'Loading admin dashboard…',
+      );
     }
 
     if (_error != null) {
-      return ErrorView(message: _error!, onRetry: _load);
+      return ErrorView(message: _error!, onRetry: () {
+        setState(() => _initialLoading = true);
+        _load();
+      });
     }
+
+    final topPadding = widget.showMobileHeaderBar
+        ? MediaQuery.paddingOf(context).top
+        : 0.0;
 
     return RefreshIndicator(
       onRefresh: _load,
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            WaveHeader(
+              height: (widget.showMobileHeaderBar ? 190 : 148) + topPadding,
+              padding: EdgeInsets.fromLTRB(
+                isNarrow ? 16 : 28,
+                (widget.showMobileHeaderBar ? 10 : 16) + topPadding,
+                isNarrow ? 16 : 28,
+                32,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  if (widget.showMobileHeaderBar)
+                    Row(
+                      children: [
+                        if (widget.onOpenDrawer != null)
+                          IconButton(
+                            tooltip: 'Menu',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 36,
+                              minHeight: 36,
+                            ),
+                            onPressed: widget.onOpenDrawer,
+                            icon: const Icon(
+                              Icons.menu_rounded,
+                              color: Colors.white,
+                            ),
+                          ),
+                        const SizedBox(width: 6),
+                        const AnimatedAppIcon(
+                          size: 26,
+                          showOrbitalRing: false,
+                          animate: false,
+                          darkBackground: true,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'DeepCT-AI',
+                            style: AppTextStyles.urbanist(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                              letterSpacing: 0.6,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const ConnectionStatusDot(darkBackground: true),
+                        const SizedBox(width: 2),
+                        const LanguageToggleChip(darkBackground: true),
+                        IconButton(
+                          tooltip: LocaleProvider.of(context, 'common.refresh'),
+                          onPressed: _load,
+                          icon: const Icon(
+                            Icons.refresh_rounded,
+                            color: Colors.white70,
+                            size: 20,
+                          ),
+                        ),
+                        if (widget.notificationBell != null)
+                          Theme(
+                            data: Theme.of(context).copyWith(
+                              iconTheme: const IconThemeData(
+                                color: Colors.white,
+                              ),
+                            ),
+                            child: widget.notificationBell!,
+                          ),
+                      ],
+                    ),
+                  Row(
                     children: [
-                      Text(
-                        'Welcome back, ${user?.name ?? 'Admin'}',
-                        style: Theme.of(context).textTheme.headlineMedium,
+                      AvatarButton(
+                        user: user,
+                        onTap: widget.onChangePhoto ?? () {},
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        "Here's what's happening on the platform today.",
-                        style: Theme.of(context).textTheme.bodySmall,
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    user?.name ?? 'Administrator',
+                                    style: const TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 3,
+                                  ),
+                                  decoration: const BoxDecoration(
+                                    color: AppColors.crimsonAccent,
+                                    borderRadius: AppRadius.pillBorder,
+                                  ),
+                                  child: Text(
+                                    'ADMINISTRATOR',
+                                    style: AppTextStyles.roleBadge(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              isId
+                                  ? 'Ringkasan operasional klaster & pengguna hari ini'
+                                  : 'Cluster & user operational overview today',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.white.withValues(alpha: 0.76),
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (!widget.showMobileHeaderBar) ...[
+                        const ConnectionStatusDot(darkBackground: true),
+                        const SizedBox(width: 2),
+                        const LanguageToggleChip(darkBackground: true),
+                        IconButton(
+                          tooltip: LocaleProvider.of(context, 'common.refresh'),
+                          onPressed: _load,
+                          icon: const Icon(
+                            Icons.refresh_rounded,
+                            color: Colors.white70,
+                            size: 20,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                isNarrow ? 16 : 28,
+                6,
+                isNarrow ? 16 : 28,
+                96,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Top 2+1 Metric Cards
+                  Row(
+                    children: [
+                      Expanded(
+                        child: StaggeredEntrance(
+                          index: 0,
+                          child: _AdminStatCard(
+                            title: isId ? 'Pengguna Aktif' : 'Active Users',
+                            value: _activeUsers,
+                            suffix: '/$_totalUsers',
+                            icon: Icons.people_outline_rounded,
+                            color: AppColors.navyPrimary,
+                            subtitle: isId
+                                ? '$_inactiveUsers akun nonaktif'
+                                : '$_inactiveUsers inactive accounts',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: StaggeredEntrance(
+                          index: 1,
+                          child: _AdminStatCard(
+                            title: isId ? 'Model AI' : 'AI Models',
+                            value: _onlineModels,
+                            suffix: '/$_totalModels',
+                            icon: Icons.memory_rounded,
+                            color: _onlineModels > 0
+                                ? AppColors.statusSuccess
+                                : AppColors.crimsonAccent,
+                            subtitle: _modelsSubtitle(isId),
+                          ),
+                        ),
                       ),
                     ],
                   ),
-                ),
-                IconButton(
-                  tooltip: 'Refresh',
-                  onPressed: _load,
-                  icon: const Icon(Icons.refresh, size: 20),
-                ),
-              ],
-            ),
-            const SizedBox(height: 24),
-
-            Wrap(
-              spacing: 16,
-              runSpacing: 16,
-              children: [
-                _StatCard(
-                  title: 'Total Users',
-                  value: '$_totalUsers',
-                  icon: Icons.people_outline,
-                  color: AppTheme.primary,
-                  subtitle: '$_activeUsers active, $_inactiveUsers inactive',
-                ),
-                _StatCard(
-                  title: 'AI Models',
-                  value: '$_totalModels',
-                  icon: Icons.memory_outlined,
-                  color: AppTheme.accent,
-                  subtitle: _modelsSubtitle,
-                ),
-                _StatCard(
-                  title: "Today's Activity",
-                  value: '$_todayActivityCount',
-                  icon: Icons.timeline,
-                  color: AppTheme.warning,
-                  subtitle: 'Actions recorded today',
-                ),
-              ],
-            ),
-            const SizedBox(height: 24),
-
-            // Draws nothing until it has an answer, and nothing at all if the
-            // request fails — a storage panel should not be able to take the
-            // dashboard down with it.
-            const StoragePanel(),
-            const SizedBox(height: 32),
-
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Recent Activities',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                if (widget.onViewAllActivities != null)
-                  TextButton.icon(
-                    onPressed: widget.onViewAllActivities,
-                    icon: const Icon(Icons.arrow_forward, size: 16),
-                    label: const Text('VIEW ALL'),
+                  const SizedBox(height: 12),
+                  StaggeredEntrance(
+                    index: 2,
+                    child: _AdminStatCard(
+                      title: isId ? 'Aktivitas Hari Ini' : 'Activity Today',
+                      value: _todayActivityCount,
+                      icon: Icons.timeline_rounded,
+                      color: AppColors.statusWarning,
+                      subtitle: isId
+                          ? 'Tercatat lintas seluruh pengguna BRIN'
+                          : 'Recorded across all BRIN users',
+                    ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 12),
+                  const SizedBox(height: 22),
 
-            if (_recentActivities.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 40),
-                child: EmptyView(message: 'No activity recorded yet'),
-              )
-            else
-              Container(
-                decoration: BoxDecoration(
-                  color: AppTheme.surface,
-                  border: Border.all(color: AppTheme.border),
-                ),
-                child: ConstrainedBox(
-                  // Roughly four rows: long enough to read as a list, short
-                  // enough that the dashboard stays one screen on a phone.
-                  // Before this the list expanded to its full height and
-                  // pushed everything under it off the page.
-                  constraints: const BoxConstraints(maxHeight: 320),
-                  child: ListView.separated(
-                    // Kept deliberately. With a bounded height and no
-                    // shrinkWrap the list fills all 320px even when it holds
-                    // two rows; this makes it as tall as its content, up to
-                    // the cap. What makes it scroll is the removal of
-                    // NeverScrollableScrollPhysics, not of shrinkWrap.
-                    shrinkWrap: true,
-                    itemCount: _recentActivities.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (context, index) =>
-                        _ActivityTile(activity: _recentActivities[index]),
+                  // 3 rows x 3 columns Icon-Only Platform Management Grid
+                  // (all 9 Admin menu tabs excluding Activity Logs)
+                  Text(
+                    isId ? 'Manajemen Platform' : 'Platform Management',
+                    style: Theme.of(context).textTheme.titleLarge,
                   ),
-                ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceCard,
+                      borderRadius: AppRadius.cardBorder,
+                      border: Border.all(color: AppColors.borderSubtle),
+                    ),
+                    child: GridView(
+                      key: const Key('admin-dashboard-menu-grid'),
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 3,
+                            mainAxisSpacing: 12,
+                            crossAxisSpacing: 12,
+                            childAspectRatio: 1.32,
+                          ),
+                      children: [
+                        _AdminIconTile(
+                          index: 0,
+                          icon: Icons.home_rounded,
+                          tooltip: LocaleProvider.of(context, 'nav.dashboard'),
+                          onTap: _load,
+                        ),
+                        _AdminIconTile(
+                          index: 1,
+                          icon: Icons.people_rounded,
+                          tooltip: LocaleProvider.of(context, 'nav.users'),
+                          onTap: () =>
+                              widget.onNavigate?.call(AdminSection.users),
+                        ),
+                        _AdminIconTile(
+                          index: 2,
+                          icon: Icons.how_to_reg_rounded,
+                          tooltip: LocaleProvider.of(
+                            context,
+                            'nav.accessRequests',
+                          ),
+                          onTap: () => widget.onNavigate?.call(
+                            AdminSection.accessRequests,
+                          ),
+                        ),
+                        _AdminIconTile(
+                          index: 3,
+                          icon: Icons.forum_rounded,
+                          tooltip: LocaleProvider.of(context, 'nav.messages'),
+                          badge: widget.unreadConversations > 0
+                              ? (widget.unreadConversations > 99
+                                    ? '99+'
+                                    : '${widget.unreadConversations}')
+                              : null,
+                          onTap: () =>
+                              widget.onNavigate?.call(AdminSection.messages),
+                        ),
+                        _AdminIconTile(
+                          index: 4,
+                          icon: Icons.article_rounded,
+                          tooltip: LocaleProvider.of(context, 'nav.news'),
+                          onTap: () =>
+                              widget.onNavigate?.call(AdminSection.news),
+                        ),
+                        _AdminIconTile(
+                          index: 5,
+                          icon: Icons.memory_rounded,
+                          tooltip: LocaleProvider.of(context, 'nav.models'),
+                          onTap: () =>
+                              widget.onNavigate?.call(AdminSection.models),
+                        ),
+                        _AdminIconTile(
+                          index: 6,
+                          icon: Icons.storage_rounded,
+                          tooltip: LocaleProvider.of(context, 'nav.storage'),
+                          onTap: () =>
+                              widget.onNavigate?.call(AdminSection.storage),
+                        ),
+                        _AdminIconTile(
+                          index: 7,
+                          icon: Icons.queue_play_next_rounded,
+                          tooltip: LocaleProvider.of(context, 'nav.queue'),
+                          onTap: () =>
+                              widget.onNavigate?.call(AdminSection.queue),
+                        ),
+                        _AdminIconTile(
+                          index: 8,
+                          icon: Icons.manage_accounts_rounded,
+                          tooltip: LocaleProvider.of(context, 'nav.account'),
+                          onTap: () =>
+                              widget.onNavigate?.call(AdminSection.account),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+
+                  // Server Storage Health Panel
+                  const StoragePanel(),
+                  const SizedBox(height: 26),
+
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          isId ? 'Aktivitas Terbaru' : 'Recent Activity',
+                          style: Theme.of(context).textTheme.titleLarge,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (widget.onViewAllActivities != null)
+                        TextButton.icon(
+                          onPressed: widget.onViewAllActivities,
+                          icon: const Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 16,
+                          ),
+                          label: Text(isId ? 'Lihat Semua' : 'View All'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+
+                  if (_recentActivities.isEmpty)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(vertical: 32),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceCard,
+                        borderRadius: AppRadius.cardBorder,
+                        border: Border.all(color: AppColors.borderSubtle),
+                      ),
+                      child: EmptyView(
+                        message: isId
+                            ? 'Belum ada aktivitas tercatat'
+                            : 'No activity recorded yet',
+                      ),
+                    )
+                  else
+                    Container(
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceCard,
+                        borderRadius: AppRadius.cardBorder,
+                        border: Border.all(color: AppColors.borderSubtle),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: AppRadius.cardBorder,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 320),
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: _recentActivities.length,
+                            separatorBuilder: (_, _) =>
+                                const Divider(height: 1),
+                            itemBuilder: (context, index) => _ActivityTile(
+                              activity: _recentActivities[index],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
+            ),
           ],
         ),
       ),
@@ -266,17 +565,18 @@ class _DashboardHomeScreenState extends State<DashboardHomeScreen> {
   }
 }
 
-/// A single headline metric with an optional breakdown line.
-class _StatCard extends StatelessWidget {
+class _AdminStatCard extends StatelessWidget {
   final String title;
-  final String value;
+  final int value;
+  final String suffix;
   final IconData icon;
   final Color color;
   final String? subtitle;
 
-  const _StatCard({
+  const _AdminStatCard({
     required this.title,
     required this.value,
+    this.suffix = '',
     required this.icon,
     required this.color,
     this.subtitle,
@@ -285,11 +585,12 @@ class _StatCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 280,
-      padding: const EdgeInsets.all(20),
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppTheme.surface,
-        border: Border.all(color: AppTheme.border),
+        color: AppColors.surfaceCard,
+        borderRadius: AppRadius.cardBorder,
+        border: Border.all(color: AppColors.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -298,23 +599,38 @@ class _StatCard extends StatelessWidget {
             children: [
               Container(
                 padding: const EdgeInsets.all(8),
-                color: color.withValues(alpha: 0.1),
-                child: Icon(icon, color: color, size: 20),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.1),
+                  borderRadius: AppRadius.inputBorder,
+                ),
+                child: Icon(icon, color: color, size: 18),
               ),
               const Spacer(),
-              Text(
-                value,
-                style: Theme.of(
-                  context,
-                ).textTheme.headlineLarge?.copyWith(color: color),
+              AnimatedCountText(
+                value: value,
+                suffix: suffix,
+                style: AppTextStyles.metric(
+                  fontSize: 22,
+                  color: AppColors.navyPrimary,
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
-          Text(title, style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 12),
+          Text(
+            title,
+            style: Theme.of(context).textTheme.titleSmall,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
           if (subtitle != null) ...[
-            const SizedBox(height: 4),
-            Text(subtitle!, style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 2),
+            Text(
+              subtitle!,
+              style: Theme.of(context).textTheme.labelSmall,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ],
         ],
       ),
@@ -322,7 +638,95 @@ class _StatCard extends StatelessWidget {
   }
 }
 
-/// One row of the "Recent Activities" list.
+class _AdminIconTile extends StatelessWidget {
+  final int index;
+  final IconData icon;
+  final String tooltip;
+  final String? badge;
+  final VoidCallback onTap;
+
+  const _AdminIconTile({
+    required this.index,
+    required this.icon,
+    required this.tooltip,
+    this.badge,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const gradientColors = [AppColors.navyPrimary, AppColors.navySurface];
+
+    return StaggeredEntrance(
+      index: index,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: Tooltip(
+          message: tooltip,
+          child: ScaleTapButton(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(14),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  width: double.infinity,
+                  height: double.infinity,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: gradientColors,
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    boxShadow: [
+                      BoxShadow(
+                        color: gradientColors.first.withValues(alpha: 0.16),
+                        blurRadius: 8,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Icon(icon, color: Colors.white, size: 28),
+                ),
+                if (badge != null)
+                  Positioned(
+                    top: -4,
+                    right: -4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.crimsonAccent,
+                        borderRadius: AppRadius.pillBorder,
+                        border: Border.all(
+                          color: AppColors.surfaceCard,
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Text(
+                        badge!,
+                        style: AppTextStyles.outfit(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ActivityTile extends StatelessWidget {
   final ActivityLog activity;
 
@@ -330,65 +734,79 @@ class _ActivityTile extends StatelessWidget {
 
   IconData get _icon {
     final type = activity.activityType;
-    if (type == 'login' || type == 'logout') return Icons.login;
+    if (type == 'login' || type == 'logout') return Icons.login_rounded;
     if (type.contains('model')) return Icons.memory_outlined;
-    if (type.contains('user')) return Icons.person_outline;
-    return Icons.info_outline;
+    if (type.contains('user')) return Icons.person_outline_rounded;
+    return Icons.info_outline_rounded;
   }
 
   Color get _color {
     final type = activity.activityType;
-    if (type.contains('delete')) return AppTheme.error;
-    if (type.contains('create')) return AppTheme.success;
+    if (type.contains('delete')) return AppColors.statusError;
+    if (type.contains('create')) return AppColors.statusSuccess;
     if (type.contains('update') || type.contains('toggle')) {
-      return AppTheme.warning;
+      return AppColors.statusWarning;
     }
-    return AppTheme.primary;
+    return AppColors.navyPrimary;
   }
 
-  /// Relative age, e.g. "12m ago". Activities predating a schema change may
-  /// have no timestamp at all.
-  String get _timeLabel {
+  String _timeLabel(bool isId) {
     final createdAt = activity.createdAt;
-    if (createdAt == null) return 'unknown time';
+    if (createdAt == null) return isId ? 'waktu tidak diketahui' : 'unknown time';
 
     final diff = DateTime.now().difference(createdAt.toLocal());
-    if (diff.inMinutes < 1) return 'just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    return '${diff.inDays}d ago';
+    if (diff.inMinutes < 1) return isId ? 'baru saja' : 'just now';
+    if (diff.inMinutes < 60) {
+      return isId ? '${diff.inMinutes}m lalu' : '${diff.inMinutes}m ago';
+    }
+    if (diff.inHours < 24) {
+      return isId ? '${diff.inHours}j lalu' : '${diff.inHours}h ago';
+    }
+    return isId ? '${diff.inDays}h lalu' : '${diff.inDays}d ago';
   }
 
   @override
   Widget build(BuildContext context) {
     final color = _color;
+    final isId = LocaleProvider.isIndonesian(context);
 
     return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       leading: Container(
         width: 36,
         height: 36,
         alignment: Alignment.center,
-        color: color.withValues(alpha: 0.1),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.1),
+          borderRadius: AppRadius.inputBorder,
+        ),
         child: Icon(_icon, color: color, size: 18),
       ),
       title: Text(
         activity.description ?? activity.typeLabel,
-        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
       ),
       subtitle: Text(
-        'by ${activity.actorLabel} • $_timeLabel',
-        style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
+        '${isId ? 'oleh' : 'by'} ${activity.actorLabel} · ${_timeLabel(isId)}',
+        style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted),
       ),
-      trailing: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        color: color.withValues(alpha: 0.1),
-        child: Text(
-          activity.activityType.replaceAll('_', ' ').toUpperCase(),
-          style: TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w600,
-            color: color,
+      trailing: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 108),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.1),
+            borderRadius: AppRadius.pillBorder,
+          ),
+          child: Text(
+            activity.activityType.replaceAll('_', ' ').toUpperCase(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
           ),
         ),
       ),

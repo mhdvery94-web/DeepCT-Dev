@@ -3,7 +3,7 @@ import Link from "next/link";
 
 export function Brand({ compact = false }: { compact?: boolean }) {
   return (
-    <Link className="brand" href="/" aria-label="BRIN Neutron CT Platform">
+    <Link className="brand" href="/" aria-label="BRIN DeepCT AI Platform">
       <Image
         src="/assets/BRIN.png"
         alt=""
@@ -14,7 +14,7 @@ export function Brand({ compact = false }: { compact?: boolean }) {
       />
       <span className="brand__copy">
         <strong>BRIN</strong>
-        {!compact && <small>Neutron CT Platform</small>}
+        {!compact && <small>DeepCT AI Platform</small>}
       </span>
     </Link>
   );

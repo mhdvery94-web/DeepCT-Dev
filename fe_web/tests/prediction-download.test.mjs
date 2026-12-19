@@ -122,7 +122,7 @@ test('BFF prepare stays small, authenticated, preserves raw signature and retain
   const source = await fs.readFile(new URL('../src/app/api/backend/[...path]/route.ts',import.meta.url),'utf8');
   const code = ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
   const exports = {}; const requests=[]; let target=signed(); let status=200;
-  const require = name => ({'next/headers':{cookies:async()=>({get:()=>({value:'test-private-token'})})},'next/server':{NextResponse:{json:Response.json,redirect:(url,status)=>new Response(null,{status,headers:{location:url}})}},'@/lib/api':{apiUrl:path=>'https://api.test/prefix/api'+path},'@/lib/auth-constants':{AUTH_COOKIE_NAME:'test-cookie'},'@/lib/request-security':{hasTrustedOrigin:()=>true},'@/lib/prediction-download':{buildPredictionDownload}}[name]);
+  const require = name => ({'next/headers':{cookies:async()=>({get:()=>({value:'test-private-token'})})},'next/server':{NextResponse:{json:Response.json,redirect:(url,status)=>new Response(null,{status,headers:{location:url}})}},'@/lib/api':{apiUrl:path=>'https://api.test/prefix/api'+path,publicApiBaseUrl:()=>'https://api.test/prefix/api'},'@/lib/auth-constants':{AUTH_COOKIE_NAME:'test-cookie'},'@/lib/request-security':{hasTrustedOrigin:()=>true},'@/lib/prediction-download':{buildPredictionDownload}}[name]);
   vm.runInNewContext(code,{exports,require,Headers,Response,URL,Set,fetch:async(url,init)=>{requests.push({url,init});return Response.json(status===200?{success:true,data:{path:target}}:{success:false,message:'Not owned'},{status});}});
   const request = query=>({method:'GET',headers:new Headers(),nextUrl:new URL('https://app.test/api/backend/predictions/42/download/results'+query)});
   const context={params:Promise.resolve({path:['predictions','42','download','results']})};
@@ -164,4 +164,34 @@ test('worker closes target lifecycle on stream errors/cancellation, and waits fo
   const concurrent=await w.register();const first=await w.download(concurrent[0].path);const firstSource=source;const second=await w.download(concurrent[0].path);const secondSource=source;
   firstSource.close();assert.equal((await first.body.getReader().read()).done,true);assert.equal(concurrent.some(message=>message.type==='complete'),false);
   secondSource.close();assert.equal((await second.body.getReader().read()).done,true);assert.equal(concurrent.at(-1).type,'complete');
+});
+
+test('client falls back to direct signed attachment download on non-HTTPS NetBird origins', async () => {
+  const saved = Object.fromEntries(['window','navigator','fetch','document'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const clicked = [];
+  const frames = [];
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { isSecureContext: false } });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+  globalThis.document = {
+    body: { append() {} },
+    createElement: (tag) => {
+      const el = { removed: false, click() { clicked.push({ href: this.href, download: this.download, target: this.target }); }, remove() { this.removed = true; } };
+      if (tag === 'iframe') frames.push(el);
+      return el;
+    },
+  };
+  const signedUrl = 'http://100.85.94.74:8088' + signed();
+  globalThis.fetch = async () => Response.json({ success: true, data: { url: signedUrl, filename: 'results_42.zip' } });
+  try {
+    await startPredictionDownload('/api/backend/predictions/42/download/results');
+    assert.equal(clicked.length, 1);
+    assert.equal(clicked[0].href, signedUrl);
+    assert.equal(clicked[0].download, 'results_42.zip');
+    assert.equal(frames.length, 1);
+  } finally {
+    for (const [key, descriptor] of Object.entries(saved)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
 });

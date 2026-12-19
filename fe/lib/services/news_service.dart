@@ -65,6 +65,7 @@ class NewsService {
     Uint8List? imageBytes,
     String? imageName,
     bool removeImage = false,
+    bool removeVideo = false,
   }) async {
     final form = FormData.fromMap({
       'title': ?title,
@@ -73,6 +74,7 @@ class NewsService {
       if (isPublished != null) 'is_published': isPublished ? '1' : '0',
       if (sortOrder != null) 'sort_order': '$sortOrder',
       if (removeImage) 'remove_image': '1',
+      if (removeVideo) 'remove_video': '1',
       if (imageBytes != null)
         'image': MultipartFile.fromBytes(
           imageBytes,

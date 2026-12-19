@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use Illuminate\Support\Facades\Redis;
+
 /**
  * GET /api/health — is the API answering at all?
  *
@@ -19,9 +21,23 @@ class HealthController extends Controller
 {
     public function __invoke()
     {
+        $cacheDriver = (string) config('cache.default');
+        $redisStatus = 'disabled';
+
+        if ($cacheDriver === 'redis' || config('queue.default') === 'redis' || config('session.driver') === 'redis') {
+            try {
+                Redis::ping();
+                $redisStatus = 'ok';
+            } catch (\Throwable) {
+                $redisStatus = 'error';
+            }
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'API is running',
+            'cache_driver' => $cacheDriver,
+            'redis' => $redisStatus,
             'timestamp' => now(),
         ]);
     }

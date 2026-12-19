@@ -13,15 +13,31 @@ export async function backend(path: string, method = "GET", body?: FormData | Re
   const multipart = body instanceof FormData;
   const transportMethod = multipart && method !== "POST" && method !== "GET" ? "POST" : method;
   if (multipart && transportMethod !== method) body.set("_method", method);
-  const response = await fetch(`/api/backend${path}`, {
-    method: transportMethod, signal, cache: "no-store", headers: { Accept: "application/json", ...(!multipart && body ? { "Content-Type": "application/json" } : {}) },
-    body: body ? multipart ? body : JSON.stringify(body) : undefined,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`/api/backend${path}`, {
+      method: transportMethod, signal, cache: "no-store", headers: { Accept: "application/json", ...(!multipart && body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? multipart ? body : JSON.stringify(body) : undefined,
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("deepct:connection-error"));
+    throw new BackendError("Koneksi ke server terputus. Periksa jaringan internet Anda lalu coba lagi.", 0, "network_error");
+  }
   const payload = await response.json().catch(() => null);
+  if (response.status === 502 || response.status === 503 || response.status === 504) {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("deepct:connection-error"));
+    throw new BackendError("Server sedang tidak dapat dijangkau. Coba beberapa saat lagi.", response.status, "gateway_error");
+  }
+  if (response.status === 401) {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("deepct:session-expired"));
+    throw new BackendError("Sesi login Anda telah berakhir. Silakan login kembali.", 401, "unauthenticated");
+  }
   if (!response.ok || payload?.success === false) {
     const validation = payload?.errors ? Object.values(payload.errors).flat().find((value) => typeof value === "string") : undefined;
     throw new BackendError(String(validation ?? payload?.message ?? `Request failed (${response.status}).`), response.status, payload?.error_code);
   }
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("deepct:connection-restored"));
   return payload as ApiResult;
 }
 
@@ -41,7 +57,131 @@ export function bytes(value: unknown): string {
   return `${(value / 1024 ** unit).toFixed(unit ? 1 : 0)} ${["B", "KB", "MB", "GB", "TB"][unit]}`;
 }
 
-/** Vercel caps request bodies at 4.5 MB. Bound each part and resume by offset. */
+const MAX_CHUNK_ATTEMPTS = 5;
+const CHUNK_STALL_TIMEOUT_MS = 90_000;
+const CHUNK_RESPONSE_TIMEOUT_MS = 120_000;
+const CHUNK_HARD_TIMEOUT_MS = 300_000;
+
+function isRetryableChunkError(error: unknown): boolean {
+  if (!(error instanceof BackendError)) return true;
+  return error.status === 0 || error.status >= 500 || error.status === 409;
+}
+
+function sendChunkWithProgress(
+  path: string,
+  body: FormData,
+  onLoaded: (loaded: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<ApiResult> {
+  if (typeof XMLHttpRequest === "undefined") {
+    return backend(path, "POST", body, signal);
+  }
+  return new Promise<ApiResult>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Upload aborted", "AbortError"));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    let lastLoaded = -1;
+    const clearStallTimer = () => {
+      if (stallTimer !== undefined) {
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
+    };
+    const cleanup = () => {
+      clearStallTimer();
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const succeed = (val: ApiResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+    const armStallTimer = (ms: number) => {
+      clearStallTimer();
+      stallTimer = setTimeout(() => {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("deepct:connection-error"));
+        fail(new BackendError("Unggahan chunk terhenti tanpa progres. Mencoba menyambung ulang…", 0, "chunk_stall"));
+        try { xhr.abort(); } catch { /* ignore */ }
+      }, ms);
+    };
+    const onAbort = () => {
+      fail(new DOMException("Upload aborted", "AbortError"));
+      try { xhr.abort(); } catch { /* ignore */ }
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    xhr.open("POST", `/api/backend${path}`);
+    xhr.withCredentials = true;
+    xhr.timeout = CHUNK_HARD_TIMEOUT_MS;
+    xhr.setRequestHeader("Accept", "application/json");
+    armStallTimer(CHUNK_STALL_TIMEOUT_MS);
+    xhr.upload.onprogress = (event) => {
+      if (settled) return;
+      if (event.lengthComputable && event.total > 0) {
+        if (event.loaded > lastLoaded) {
+          lastLoaded = event.loaded;
+          armStallTimer(event.loaded >= event.total ? CHUNK_RESPONSE_TIMEOUT_MS : CHUNK_STALL_TIMEOUT_MS);
+        }
+        onLoaded(event.loaded, event.total);
+      }
+    };
+    xhr.ontimeout = () => {
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("deepct:connection-error"));
+      fail(new BackendError("Unggahan chunk melewati batas waktu. Mencoba menyambung ulang…", 0, "chunk_timeout"));
+    };
+    xhr.onabort = () => {
+      fail(new DOMException("Upload aborted", "AbortError"));
+    };
+    xhr.onerror = () => {
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("deepct:connection-error"));
+      fail(new BackendError("Koneksi ke server terputus. Periksa jaringan internet Anda lalu coba lagi.", 0, "network_error"));
+    };
+    xhr.onload = () => {
+      let payload: ApiResult & { errors?: Record<string, unknown>; error_code?: string } | null = null;
+      try { payload = JSON.parse(xhr.responseText); } catch { payload = null; }
+      if (xhr.status === 502 || xhr.status === 503 || xhr.status === 504) {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("deepct:connection-error"));
+        fail(new BackendError("Server sedang tidak dapat dijangkau. Coba beberapa saat lagi.", xhr.status, "gateway_error"));
+        return;
+      }
+      if (xhr.status === 401) {
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("deepct:session-expired"));
+        fail(new BackendError("Sesi login Anda telah berakhir. Silakan login kembali.", 401, "unauthenticated"));
+        return;
+      }
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("deepct:connection-restored"));
+      if (xhr.status < 200 || xhr.status >= 300 || payload?.success === false) {
+        const validation = payload?.errors ? Object.values(payload.errors).flat().find((value) => typeof value === "string") : undefined;
+        fail(new BackendError(String(validation ?? payload?.message ?? `Request failed (${xhr.status}).`), xhr.status, payload?.error_code));
+        return;
+      }
+      succeed(payload as ApiResult);
+    };
+    xhr.send(body);
+  });
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException("Aborted", "AbortError")); return; }
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Self-hosted / Cloudflare Tunnel supports up to 100 MB per request; default 32 MiB chunks. */
 export async function uploadArchive(file: File, fields: Record<string, unknown>, progress: (value: number) => void, signal?: AbortSignal): Promise<ApiResult> {
   if (!file.size) throw new Error("The selected file is empty.");
   const session = await fetch("/api/auth/session", { signal }).then((response) => response.json());
@@ -56,15 +196,64 @@ export async function uploadArchive(file: File, fields: Record<string, unknown>,
   if (!info) info = asRow((await backend("/predictions/uploads", "POST", { ...fields, filename: file.name, total_size: file.size }, signal)).data);
   const uploadId = String(info.upload_id);
   sessionStorage.setItem(key, uploadId);
-  const chunkSize = Math.min(Number(info.chunk_size) || 3 * 1024 * 1024, 3 * 1024 * 1024);
+  const maxChunkBytes = Number(process.env.NEXT_PUBLIC_MAX_UPLOAD_CHUNK_BYTES) || 32 * 1024 * 1024;
+  const chunkSize = Math.min(Number(info.chunk_size) || maxChunkBytes, maxChunkBytes);
   let offset = Number(info.received) || 0;
+  if (offset > 0) progress(Math.round((offset / file.size) * 100));
+
   while (offset < file.size) {
-    const data = new FormData(); data.set("offset", String(offset));
-    data.set("chunk", file.slice(offset, offset + chunkSize), "chunk.bin");
-    const result = await backend(`/predictions/uploads/${uploadId}`, "PATCH", data, signal);
-    const received = Number(asRow(result.data).received);
-    if (!Number.isFinite(received) || received <= offset) throw new Error("Upload did not advance. Retry to resume.");
-    offset = received; progress(Math.round(offset / file.size * 100));
+    const slice = file.slice(offset, offset + chunkSize);
+    let accepted = false;
+    for (let attempt = 1; attempt <= MAX_CHUNK_ATTEMPTS; attempt++) {
+      const data = new FormData();
+      data.set("_method", "PATCH");
+      data.set("offset", String(offset));
+      data.set("chunk", slice, "chunk.bin");
+      try {
+        const result = await sendChunkWithProgress(
+          `/predictions/uploads/${uploadId}`,
+          data,
+          (loaded, total) => {
+            const done = offset + (loaded / total) * slice.size;
+            progress(Math.min(99, Math.round((done / file.size) * 100)));
+          },
+          signal,
+        );
+        const received = Number(asRow(result.data).received);
+        if (!Number.isFinite(received) || received <= offset) {
+          throw new Error("Upload did not advance. Retry to resume.");
+        }
+        offset = received;
+        accepted = true;
+        break;
+      } catch (error) {
+        if (signal?.aborted || attempt >= MAX_CHUNK_ATTEMPTS || !isRetryableChunkError(error)) {
+          throw error;
+        }
+        await sleep(attempt * 1500, signal);
+        // Re-sync authoritative server offset before retrying (a timed-out chunk may have landed).
+        const syncController = new AbortController();
+        const syncTimer = setTimeout(() => syncController.abort(), 30_000);
+        const onParentAbort = () => syncController.abort();
+        signal?.addEventListener("abort", onParentAbort, { once: true });
+        try {
+          const synced = asRow((await backend(`/predictions/uploads/${encodeURIComponent(uploadId)}`, "GET", undefined, syncController.signal)).data);
+          const serverReceived = Number(synced.received);
+          if (Number.isFinite(serverReceived) && serverReceived > offset) {
+            offset = serverReceived;
+            accepted = true;
+            break;
+          }
+        } catch (syncError) {
+          if (signal?.aborted) throw syncError;
+        } finally {
+          clearTimeout(syncTimer);
+          signal?.removeEventListener("abort", onParentAbort);
+        }
+      }
+    }
+    if (!accepted) throw new Error("Chunk upload failed after retries. Select the same file to resume.");
+    progress(Math.round((offset / file.size) * 100));
   }
   const result = await backend(`/predictions/uploads/${uploadId}/finalize`, "POST", {}, signal);
   sessionStorage.removeItem(key);

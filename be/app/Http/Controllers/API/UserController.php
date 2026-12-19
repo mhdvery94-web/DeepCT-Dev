@@ -23,7 +23,7 @@ class UserController extends Controller
      */
     public function index(Request $request)
     {
-        $perPage = $request->input('per_page', 15);
+        $perPage = max(1, min((int) $request->input('per_page', 15), 100));
         $search = $request->input('search');
         $role = $request->input('role');
         $status = $request->input('status');
@@ -36,8 +36,11 @@ class UserController extends Controller
         if ($search) {
             $query->where(function ($q) use ($search) {
                 $q->where('name', 'like', "%{$search}%")
+                  ->orWhere('first_name', 'like', "%{$search}%")
+                  ->orWhere('last_name', 'like', "%{$search}%")
                   ->orWhere('email', 'like', "%{$search}%")
-                  ->orWhere('phone', 'like', "%{$search}%");
+                  ->orWhere('phone', 'like', "%{$search}%")
+                  ->orWhere('institution', 'like', "%{$search}%");
             });
         }
 
@@ -46,9 +49,9 @@ class UserController extends Controller
             $query->where('role', $role);
         }
 
-        // Filter by status
-        if ($status !== null) {
-            $query->where('is_active', $status == 'active' ? 1 : 0);
+        // Filter by status (ignore empty string ?status=)
+        if ($status !== null && $status !== '') {
+            $query->where('is_active', $status === 'active' ? 1 : 0);
         }
 
         $users = $query->orderBy('created_at', 'desc')->paginate($perPage);
@@ -73,8 +76,11 @@ class UserController extends Controller
     public function store(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'name' => 'required|string|max:255',
+            'first_name' => 'required_without:name|nullable|string|max:100',
+            'last_name' => 'nullable|string|max:100',
+            'name' => 'required_without:first_name|nullable|string|max:255',
             'phone' => 'nullable|string|max:30',
+            'institution' => 'nullable|string|max:255',
             'email' => 'required|string|email|max:255|unique:users',
             'role' => ['required', Rule::in(['admin', 'user'])],
             'password' => 'nullable|string|min:8',
@@ -87,13 +93,22 @@ class UserController extends Controller
             ], 422);
         }
 
+        [$firstName, $lastName, $fullName] = $this->resolveNameParts(
+            $request->input('first_name'),
+            $request->input('last_name'),
+            $request->input('name'),
+        );
+
         // Use provided password or default
         $password = $request->input('password', self::DEFAULT_PASSWORD);
         $isDefault = $request->input('password') === null;
 
         $user = User::create([
-            'name' => $request->name,
+            'first_name' => $firstName,
+            'last_name' => $lastName,
+            'name' => $fullName,
             'phone' => $request->input('phone'),
+            'institution' => $request->input('institution'),
             'email' => $request->email,
             'role' => $request->role,
             'password' => Hash::make($password),
@@ -139,15 +154,18 @@ class UserController extends Controller
     }
 
     /**
-     * Update the specified user (name, phone, email, role only)
+     * Update the specified user (first_name, last_name, name, phone, institution, email, role)
      */
     public function update(Request $request, $id)
     {
         $user = User::findOrFail($id);
 
         $validator = Validator::make($request->all(), [
+            'first_name' => 'sometimes|nullable|string|max:100',
+            'last_name' => 'sometimes|nullable|string|max:100',
             'name' => 'sometimes|required|string|max:255',
             'phone' => ['sometimes', 'nullable', 'string', 'max:30'],
+            'institution' => ['sometimes', 'nullable', 'string', 'max:255'],
             'email' => ['sometimes', 'required', 'string', 'email', 'max:255', Rule::unique('users')->ignore($user->id)],
             'role' => ['sometimes', 'required', Rule::in(['admin', 'user'])],
         ]);
@@ -159,8 +177,24 @@ class UserController extends Controller
             ], 422);
         }
 
-        $oldData = $user->only(['name', 'phone', 'email', 'role']);
-        $user->update($request->only(['name', 'phone', 'email', 'role']));
+        $fields = ['first_name', 'last_name', 'name', 'phone', 'institution', 'email', 'role'];
+        $oldData = $user->only($fields);
+        $updates = $request->only($fields);
+
+        if ($request->hasAny(['first_name', 'last_name', 'name'])) {
+            [$firstName, $lastName, $fullName] = $this->resolveNameParts(
+                $request->has('first_name') ? $request->input('first_name') : $user->first_name,
+                $request->has('last_name') ? $request->input('last_name') : $user->last_name,
+                $request->has('name') && !$request->hasAny(['first_name', 'last_name'])
+                    ? $request->input('name')
+                    : null,
+            );
+            $updates['first_name'] = $firstName;
+            $updates['last_name'] = $lastName;
+            $updates['name'] = $fullName;
+        }
+
+        $user->update($updates);
 
         // Log activity
         UserActivity::create([
@@ -172,7 +206,7 @@ class UserController extends Controller
             'metadata' => [
                 'updated_user_id' => $user->id,
                 'old_data' => $oldData,
-                'new_data' => $user->only(['name', 'phone', 'email', 'role']),
+                'new_data' => $user->only($fields),
             ],
         ]);
 
@@ -181,6 +215,29 @@ class UserController extends Controller
             'message' => 'User updated successfully',
             'data' => $user,
         ]);
+    }
+
+    /**
+     * Keep `first_name`, `last_name`, and `name` synchronized whether a client
+     * submits split fields or a legacy single `name`.
+     *
+     * @return array{0: string, 1: string, 2: string}
+     */
+    private function resolveNameParts(?string $firstName, ?string $lastName, ?string $fullName): array
+    {
+        $first = trim((string) $firstName);
+        $last = trim((string) $lastName);
+
+        if ($first !== '' || $last !== '') {
+            $combined = trim($first . ' ' . $last);
+
+            return [$first, $last, $combined];
+        }
+
+        $cleanFull = trim((string) $fullName);
+        $parts = preg_split('/\s+/', $cleanFull, 2);
+
+        return [$parts[0] ?? '', $parts[1] ?? '', $cleanFull];
     }
 
     /**

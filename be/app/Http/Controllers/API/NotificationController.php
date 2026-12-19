@@ -45,6 +45,10 @@ class NotificationController extends Controller
             $query->whereNull('read_at');
         }
 
+        if ($search = trim((string) $request->input('search', ''))) {
+            $query->where('data', 'like', "%{$search}%");
+        }
+
         $notifications = $query->paginate($perPage);
 
         return response()->json([
@@ -76,15 +80,7 @@ class NotificationController extends Controller
     {
         $user = $request->user();
 
-        $messages = $user->role === 'admin'
-            ? MessageController::unreadConversationCount()
-            : Message::whereNull('read_at')
-                ->where('from_admin', true)
-                ->whereIn(
-                    'conversation_id',
-                    Conversation::where('user_id', $user->id)->select('id')
-                )
-                ->count();
+        $messages = MessageController::unreadTotalForUser($user);
 
         return response()->json([
             'success' => true,
@@ -100,6 +96,7 @@ class NotificationController extends Controller
     {
         $notification = $request->user()->notifications()->findOrFail($id);
         $notification->markAsRead();
+        $this->broadcastUnread($request->user());
 
         return response()->json([
             'success' => true,
@@ -110,13 +107,13 @@ class NotificationController extends Controller
     /** POST /api/notifications/read-all */
     public function markAllRead(Request $request)
     {
-        $count = $request->user()->unreadNotifications()->count();
-        $request->user()->unreadNotifications->markAsRead();
+        $marked = $request->user()->unreadNotifications()->update(['read_at' => now()]);
+        $this->broadcastUnread($request->user());
 
         return response()->json([
             'success' => true,
             'message' => 'All caught up.',
-            'data' => ['marked' => $count],
+            'data' => ['marked' => $marked],
         ]);
     }
 
@@ -124,6 +121,7 @@ class NotificationController extends Controller
     public function destroy(Request $request, string $id)
     {
         $request->user()->notifications()->findOrFail($id)->delete();
+        $this->broadcastUnread($request->user());
 
         return response()->json(['success' => true, 'message' => 'Notification removed.']);
     }
@@ -133,11 +131,21 @@ class NotificationController extends Controller
     {
         $count = $request->user()->notifications()->count();
         $request->user()->notifications()->delete();
+        $this->broadcastUnread($request->user());
 
         return response()->json([
             'success' => true,
             'message' => 'Notifications cleared.',
             'data' => ['deleted' => $count],
         ]);
+    }
+
+    private function broadcastUnread(\App\Models\User $user): void
+    {
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\UnreadCountsUpdated(
+            userId: (int) $user->id,
+            notifications: $user->unreadNotifications()->count(),
+            messages: MessageController::unreadTotalForUser($user),
+        ));
     }
 }

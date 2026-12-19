@@ -74,6 +74,7 @@ class CleanupExpiredPredictions extends Command
 
         $freedBytes += $this->sweepStaleDownloads($dryRun);
         $freedBytes += $this->sweepAbandonedUploads($dryRun);
+        $freedBytes += $this->sweepOrphanedSymfonyTemp($dryRun);
 
         $this->info(
             ($dryRun ? 'Would free ' : 'Freed ') . $this->human($freedBytes) .
@@ -200,6 +201,55 @@ class CleanupExpiredPredictions extends Command
                 $freed += $size;
             } catch (\Throwable) {
                 // Raced with the uploader itself; leave it for the next run.
+            }
+        }
+
+        return $freed;
+    }
+
+    /**
+     * Safety net for Laravel Octane/RoadRunner multipart temp files (/tmp/symfony*).
+     *
+     * Controllers explicitly unlink uploaded chunk temp files in `finally`,
+     * but a worker killed mid-request can still leave a 32 MiB file behind.
+     */
+    private function sweepOrphanedSymfonyTemp(bool $dryRun): int
+    {
+        $tmpDir = sys_get_temp_dir();
+        if (!is_dir($tmpDir)) {
+            return 0;
+        }
+
+        $cutoff = now()->subHours(2)->getTimestamp();
+        $myUid = function_exists('posix_geteuid') ? posix_geteuid() : null;
+        $freed = 0;
+
+        foreach (glob($tmpDir . DIRECTORY_SEPARATOR . 'symfony*') ?: [] as $path) {
+            try {
+                if (!is_file($path) || is_link($path)) {
+                    continue;
+                }
+                if ($myUid !== null && @fileowner($path) !== $myUid) {
+                    continue;
+                }
+                $mtime = @filemtime($path);
+                if ($mtime === false || $mtime > $cutoff) {
+                    continue;
+                }
+
+                $size = (int) (@filesize($path) ?: 0);
+
+                if ($dryRun) {
+                    $this->line('  would delete orphaned tmp ' . basename($path) .
+                        ' (' . $this->human($size) . ')');
+                    $freed += $size;
+                } elseif (@unlink($path)) {
+                    $this->line('  deleted orphaned tmp ' . basename($path) .
+                        ' (' . $this->human($size) . ')');
+                    $freed += $size;
+                }
+            } catch (\Throwable) {
+                // Ignore races with active requests.
             }
         }
 

@@ -26,12 +26,28 @@ export function apiBaseUrl(): string {
   const configured =
     process.env.LARAVEL_API_BASE_URL ??
     process.env.RASPI_API_BASE_URL ??
-    process.env.NGROK_RASPI ??
     (process.env.NODE_ENV === "production" ? "" : LOCAL_API);
 
-  if (!configured.trim()) throw new Error("LARAVEL_API_BASE_URL must point to the Raspberry Pi API.");
+  if (!configured.trim()) throw new Error("LARAVEL_API_BASE_URL must point to the Laravel backend API.");
   const base = configured.trim().replace(/\/+$/, "");
   return base.endsWith("/api") ? base : `${base}/api`;
+}
+
+/** Public-facing API base URL returned to browsers for direct signed downloads. */
+export function publicApiBaseUrl(request?: Request): string {
+  const explicit = process.env.PUBLIC_API_BASE_URL?.trim();
+  if (explicit) {
+    const clean = explicit.replace(/\/+$/, "");
+    return clean.endsWith("/api") ? clean : `${clean}/api`;
+  }
+  const internal = apiBaseUrl();
+  if (request && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(internal)) {
+    const reqUrl = new URL(request.url);
+    const host = request.headers.get("x-forwarded-host")?.split(",")[0].trim() ?? request.headers.get("host") ?? reqUrl.host;
+    const proto = request.headers.get("x-forwarded-proto")?.split(",")[0].trim() ?? reqUrl.protocol.replace(":", "");
+    return `${proto}://${host}/api`;
+  }
+  return internal;
 }
 
 export function apiUrl(path: string): string {

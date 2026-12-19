@@ -9,6 +9,7 @@ use App\Http\Controllers\API\AvatarController;
 use App\Http\Controllers\API\MeController;
 use App\Http\Controllers\API\AdminQueueController;
 use App\Http\Controllers\API\MessageController;
+use App\Http\Controllers\API\MobileReleaseController;
 use App\Http\Controllers\API\NewsController;
 use App\Http\Controllers\API\NotificationController;
 use App\Http\Controllers\API\PasswordResetRequestController;
@@ -61,21 +62,29 @@ Route::get('/news/{id}', [NewsController::class, 'publishedShow'])->whereNumber(
 Route::get('/news/{id}/image', [NewsController::class, 'image'])->name('api.news.image');
 Route::get('/news/{id}/video', [NewsController::class, 'video'])->name('api.news.video');
 
+// Latest Android APK metadata & direct download for the landing page menu.
+Route::get('/mobile-app/latest', [MobileReleaseController::class, 'latest'])->name('api.mobile-app.latest');
+Route::get('/mobile-app/latest/download', [MobileReleaseController::class, 'download'])->name('api.mobile-app.download');
+
+// Public Reverb WebSocket discovery (exposes public app key only, never secret).
+Route::get('/realtime/config', function () {
+    $driver = (string) config('broadcasting.default', 'null');
+    $key = (string) config('broadcasting.connections.reverb.key', '');
+
+    return response()->json([
+        'success' => true,
+        'data' => [
+            'enabled' => $driver === 'reverb' && $key !== '',
+            'key' => $driver === 'reverb' ? $key : null,
+            'path' => '/app',
+        ],
+    ]);
+})->name('api.realtime.config');
+
 Route::get('/downloads/predictions/{id}/{kind}', [AnalysisController::class, 'signedDownload'])->whereIn('kind', ['results', 'complete'])->middleware('signed:relative')->name('api.downloads.predictions');
 
 // Protected routes (authentication required)
 Route::middleware(['auth:sanctum', 'account.access'])->group(function () {
-    Route::prefix('ai')->group(function () {
-        $controller = \App\Http\Controllers\API\AiConversationController::class;
-        Route::get('/status', [$controller, 'status'])->name('api.ai.status');
-        Route::get('/analyses/{id}/evidence', [$controller, 'evidence'])->whereNumber('id')->name('api.ai.analyses.evidence');
-        Route::get('/conversations', [$controller, 'index'])->name('api.ai.conversations.index');
-        Route::post('/conversations', [$controller, 'store'])->name('api.ai.conversations.store');
-        Route::get('/conversations/{id}', [$controller, 'show'])->whereNumber('id')->name('api.ai.conversations.show');
-        Route::post('/conversations/{id}/messages', [$controller, 'message'])->whereNumber('id')->name('api.ai.messages.store');
-        Route::get('/requests/{id}', [$controller, 'request'])->whereNumber('id')->name('api.ai.requests.show');
-        Route::post('/requests/{id}/cancel', [$controller, 'cancel'])->whereNumber('id')->name('api.ai.requests.cancel');
-    });
     // Auth routes
     Route::post('/logout', [AuthController::class, 'logout'])->name('api.logout');
     Route::get('/user', [AuthController::class, 'me'])->name('api.user');
@@ -193,6 +202,18 @@ Route::middleware(['auth:sanctum', 'account.access'])->group(function () {
     Route::post('/messages', [MessageController::class, 'store'])->name('api.messages.store');
     Route::post('/messages/read', [MessageController::class, 'markRead'])->name('api.messages.read');
 
+    // Unified cross-account messaging (direct peer-to-peer + support threads).
+    Route::prefix('chat')->group(function () {
+        Route::get('/accounts', [MessageController::class, 'chatAccounts'])->name('api.chat.accounts');
+        Route::get('/threads', [MessageController::class, 'chatThreads'])->name('api.chat.threads.index');
+        Route::post('/threads', [MessageController::class, 'startChatThread'])->name('api.chat.threads.store');
+        Route::get('/threads/{id}', [MessageController::class, 'showChatThread'])->whereNumber('id')->name('api.chat.threads.show');
+        Route::delete('/threads/{id}', [MessageController::class, 'deleteChatThread'])->whereNumber('id')->name('api.chat.threads.destroy');
+        Route::post('/threads/{id}/messages', [MessageController::class, 'sendChatMessage'])->whereNumber('id')->name('api.chat.threads.messages');
+        Route::delete('/threads/{id}/messages/{messageId}', [MessageController::class, 'deleteChatMessage'])->whereNumber('id')->whereNumber('messageId')->name('api.chat.threads.messages.destroy');
+        Route::post('/threads/{id}/read', [MessageController::class, 'markChatThreadRead'])->whereNumber('id')->name('api.chat.threads.read');
+    });
+
     // The bell. Scoped through the notifiable relation, so there is no id here
     // that could reach another account's row either.
     Route::get('/notifications', [NotificationController::class, 'index'])->name('api.notifications.index');
@@ -209,7 +230,7 @@ Route::middleware(['auth:sanctum', 'account.access'])->group(function () {
         // never swallowed as a prediction id.
         Route::post('/uploads', [PredictionUploadController::class, 'start'])->name('api.predictions.uploads.start');
         Route::get('/uploads/{uploadId}', [PredictionUploadController::class, 'status'])->name('api.predictions.uploads.status');
-        Route::patch('/uploads/{uploadId}', [PredictionUploadController::class, 'chunk'])->name('api.predictions.uploads.chunk');
+        Route::match(['patch', 'post'], '/uploads/{uploadId}', [PredictionUploadController::class, 'chunk'])->name('api.predictions.uploads.chunk');
         Route::post('/uploads/{uploadId}/finalize', [PredictionUploadController::class, 'finalize'])->name('api.predictions.uploads.finalize');
         Route::delete('/uploads/{uploadId}', [PredictionUploadController::class, 'abort'])->name('api.predictions.uploads.abort');
 

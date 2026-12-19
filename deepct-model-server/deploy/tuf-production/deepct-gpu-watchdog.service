@@ -1,0 +1,9 @@
+[Unit]
+Description=DeepCT AI Proactive GPU & Thunderbolt PCIe Health Watchdog
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/deepct-gpu-watchdog.sh
+StandardOutput=journal
+StandardError=journal

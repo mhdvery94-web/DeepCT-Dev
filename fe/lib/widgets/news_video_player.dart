@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
 import '../services/api_client.dart';
+import '../services/locale_provider.dart';
 import '../services/secure_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/blob_url.dart';
@@ -442,7 +443,12 @@ class _NewsVideoPlayerState extends State<NewsVideoPlayer> {
           const Icon(Icons.videocam_off_outlined, size: 28, color: AppTheme.textMuted),
           const SizedBox(height: 8),
           Text(
-            _failureNote ?? 'This video could not be played here.',
+            _failureNote ??
+                LocaleProvider.trFallbackEn(
+                  context,
+                  id: 'Video tidak dapat diputar di sini.',
+                  en: 'This video could not be played here.',
+                ),
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: AppTheme.textMuted,
@@ -457,8 +463,16 @@ class _NewsVideoPlayerState extends State<NewsVideoPlayer> {
             icon: const Icon(Icons.open_in_new, size: 16),
             label: Text(
               widget.sizeLabel == null
-                  ? 'OPEN VIDEO'
-                  : 'OPEN VIDEO (${widget.sizeLabel})',
+                  ? LocaleProvider.trFallbackEn(
+                      context,
+                      id: 'BUKA VIDEO',
+                      en: 'OPEN VIDEO',
+                    )
+                  : LocaleProvider.trFallbackEn(
+                      context,
+                      id: 'BUKA VIDEO (${widget.sizeLabel})',
+                      en: 'OPEN VIDEO (${widget.sizeLabel})',
+                    ),
             ),
           ),
         ],

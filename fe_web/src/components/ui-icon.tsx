@@ -1,6 +1,7 @@
 export type IconName =
   | "activity"
   | "arrow"
+  | "bell"
   | "dashboard"
   | "database"
   | "logout"
@@ -8,9 +9,11 @@ export type IconName =
   | "message"
   | "model"
   | "news"
+  | "plus"
   | "prediction"
   | "request"
   | "refresh"
+  | "send"
   | "shield"
   | "upload"
   | "users"
@@ -62,5 +65,11 @@ export function UiIcon({ name, size = 20 }: { name: IconName; size?: number }) {
       return <svg {...common}><path d="M10 17l5-5-5-5M15 12H3M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" /></svg>;
     case "arrow":
       return <svg {...common}><path d="M5 12h14M13 6l6 6-6 6" /></svg>;
+    case "bell":
+      return <svg {...common}><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></svg>;
+    case "plus":
+      return <svg {...common}><path d="M12 5v14M5 12h14" /></svg>;
+    case "send":
+      return <svg {...common}><path d="M22 2 11 13" /><path d="m22 2-7 20-4-9-9-4Z" /></svg>;
   }
 }

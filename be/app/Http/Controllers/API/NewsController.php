@@ -5,7 +5,11 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use App\Models\NewsPost;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 /**
  * Research news for the landing page.
@@ -19,6 +23,17 @@ class NewsController extends Controller
     /** Where uploaded photos live on the local disk. */
     private const IMAGE_DIR = 'news';
 
+    /** Images heavier than this (or wider than MAX_IMAGE_WIDTH) get WebP-optimized when GD is available. */
+    private const OPTIMIZE_MIN_BYTES = 100 * 1024;
+    private const MAX_IMAGE_WIDTH = 1600;
+    private const WEBP_QUALITY = 82;
+    private const PUBLIC_CACHE_TTL_SECONDS = 300;
+
+    private function mediaVersion(NewsPost $post): string
+    {
+        return substr(md5(($post->image_path ?? '') . '|' . ($post->video_path ?? '')), 0, 8);
+    }
+
     private function serialise(NewsPost $post, bool $forAdmin = false): array
     {
         $data = [
@@ -31,6 +46,7 @@ class NewsController extends Controller
             'image_url' => $post->hasImage() ? "/news/{$post->id}/image" : null,
             'has_video' => $post->hasVideo(),
             'video_url' => $post->hasVideo() ? "/news/{$post->id}/video" : null,
+            'media_version' => ($post->hasImage() || $post->hasVideo()) ? $this->mediaVersion($post) : null,
             // Shown beside the play button. 50 MB on a slow connection is
             // worth knowing about before you start it, which is why this has
             // no counterpart on the image.
@@ -63,21 +79,40 @@ class NewsController extends Controller
     public function index(Request $request)
     {
         $limit = max(1, min((int) $request->input('limit', 20), 50));
+        $cacheKey = 'news:public:list:v' . NewsPost::publicCacheVersion() . ':limit' . $limit;
 
-        $posts = NewsPost::published()->inSlideOrder()->limit($limit)->get();
+        $data = Cache::remember($cacheKey, self::PUBLIC_CACHE_TTL_SECONDS, function () use ($limit) {
+            return NewsPost::published()
+                ->inSlideOrder()
+                ->limit($limit)
+                ->get()
+                ->map(fn($p) => $this->serialise($p))
+                ->all();
+        });
 
         return response()->json([
             'success' => true,
-            'data' => $posts->map(fn($p) => $this->serialise($p))->all(),
-        ]);
+            'data' => $data,
+        ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /** A stable public article URL; drafts remain private even with a token. */
     public function publishedShow($id)
     {
-        $post = NewsPost::published()->findOrFail($id);
+        $cacheKey = 'news:public:show:v' . NewsPost::publicCacheVersion() . ':id' . (int) $id;
 
-        return response()->json(['success' => true, 'data' => $this->serialise($post)]);
+        $payload = Cache::remember($cacheKey, self::PUBLIC_CACHE_TTL_SECONDS, function () use ($id) {
+            $post = NewsPost::published()->find($id);
+
+            return $post ? $this->serialise($post) : null;
+        });
+
+        if ($payload === null) {
+            abort(404);
+        }
+
+        return response()->json(['success' => true, 'data' => $payload])
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /**
@@ -104,12 +139,12 @@ class NewsController extends Controller
             abort(404);
         }
 
-        return response()->file(Storage::path($post->image_path), [
-            'Content-Type' => $post->image_mime ?? 'application/octet-stream',
-            // Safe to cache: replacing a photo writes a new filename, so the
-            // URL for a *changed* image is never the same one.
-            'Cache-Control' => 'public, max-age=3600',
-        ]);
+        return $this->streamMediaFile(
+            $request,
+            $post,
+            $post->image_path,
+            $post->image_mime ?? 'application/octet-stream',
+        );
     }
 
     /**
@@ -140,12 +175,67 @@ class NewsController extends Controller
             abort(404);
         }
 
-        return response()->file(Storage::path($post->video_path), [
-            'Content-Type' => $post->video_mime ?? 'application/octet-stream',
-            // Same reasoning as the photo: replacing a video writes a new
-            // filename, so a changed video is never the same URL.
-            'Cache-Control' => 'public, max-age=3600',
+        // Zero-copy offload to Caddy when behind self-hosted reverse proxy
+        // so 50 MB video streams never occupy RoadRunner PHP RAM.
+        if (
+            $post->is_published
+            && $request->header('X-DeepCT-Accel') === '1'
+            && ($accelHeader = (string) env('DOWNLOAD_ACCEL_HEADER', '')) !== ''
+        ) {
+            $cacheControl = $request->query('v') === $this->mediaVersion($post)
+                ? 'public, max-age=86400, s-maxage=604800, immutable'
+                : 'public, max-age=3600, stale-while-revalidate=86400';
+
+            return response('', 200, [
+                $accelHeader => '/' . ltrim($post->video_path, '/'),
+                'Content-Type' => $post->video_mime ?? 'application/octet-stream',
+                'Cache-Control' => $cacheControl,
+            ]);
+        }
+
+        return $this->streamMediaFile(
+            $request,
+            $post,
+            $post->video_path,
+            $post->video_mime ?? 'application/octet-stream',
+        );
+    }
+
+    /**
+     * Stream an image or video with O(1) ETag, Last-Modified, 304 support,
+     * and safe Cache-Control (immutable when version-pinned, no-store for drafts).
+     */
+    private function streamMediaFile(
+        Request $request,
+        NewsPost $post,
+        string $relativePath,
+        string $mimeType,
+    ): BinaryFileResponse {
+        $fullPath = Storage::path($relativePath);
+        $fileSize = @filesize($fullPath) ?: 0;
+        $fileMtime = @filemtime($fullPath) ?: 0;
+        $etag = md5($relativePath . ':' . $fileSize . ':' . $fileMtime);
+
+        if (!$post->is_published) {
+            $cacheControl = 'private, no-store';
+        } elseif ($request->query('v') === $this->mediaVersion($post)) {
+            $cacheControl = 'public, max-age=86400, s-maxage=604800, immutable';
+        } else {
+            $cacheControl = 'public, max-age=3600, stale-while-revalidate=86400';
+        }
+
+        $response = response()->file($fullPath, [
+            'Content-Type' => $mimeType,
+            'Cache-Control' => $cacheControl,
         ]);
+        $response->setEtag($etag);
+        $response->setAutoLastModified();
+
+        if (!$request->headers->has('Range')) {
+            $response->isNotModified($request);
+        }
+
+        return $response;
     }
 
     // -------------------------------------------------------------- admin
@@ -205,6 +295,15 @@ class NewsController extends Controller
 
         $post->save();
 
+        \App\Models\UserActivity::create([
+            'user_id' => $request->user()->id,
+            'activity_type' => 'news_created',
+            'description' => "Created research news: {$post->title}",
+            'ip_address' => $request->ip(),
+            'user_agent' => $request->userAgent(),
+            'metadata' => ['news_post_id' => $post->id],
+        ]);
+
         return response()->json([
             'success' => true,
             'message' => 'Post created.',
@@ -263,6 +362,15 @@ class NewsController extends Controller
 
         $post->save();
 
+        \App\Models\UserActivity::create([
+            'user_id' => $request->user()->id,
+            'activity_type' => 'news_updated',
+            'description' => "Updated research news: {$post->title}",
+            'ip_address' => $request->ip(),
+            'user_agent' => $request->userAgent(),
+            'metadata' => ['news_post_id' => $post->id],
+        ]);
+
         return response()->json([
             'success' => true,
             'message' => 'Post updated.',
@@ -271,7 +379,7 @@ class NewsController extends Controller
     }
 
     /** PATCH /api/admin/news/{id}/toggle — the on/off switch. */
-    public function toggle($id)
+    public function toggle(Request $request, $id)
     {
         $post = NewsPost::findOrFail($id);
 
@@ -281,6 +389,15 @@ class NewsController extends Controller
         $post->published_at ??= $post->is_published ? now() : null;
         $post->save();
 
+        \App\Models\UserActivity::create([
+            'user_id' => $request->user()->id,
+            'activity_type' => 'news_toggled',
+            'description' => ($post->is_published ? 'Published' : 'Unpublished') . " research news: {$post->title}",
+            'ip_address' => $request->ip(),
+            'user_agent' => $request->userAgent(),
+            'metadata' => ['news_post_id' => $post->id, 'is_published' => $post->is_published],
+        ]);
+
         return response()->json([
             'success' => true,
             'message' => $post->is_published ? 'Post published.' : 'Post hidden.',
@@ -289,13 +406,24 @@ class NewsController extends Controller
     }
 
     /** DELETE /api/admin/news/{id} */
-    public function destroy($id)
+    public function destroy(Request $request, $id)
     {
         $post = NewsPost::findOrFail($id);
+        $title = $post->title;
+        $postId = $post->id;
 
         $this->deleteImage($post);
         $this->deleteVideo($post);
         $post->delete();
+
+        \App\Models\UserActivity::create([
+            'user_id' => $request->user()->id,
+            'activity_type' => 'news_deleted',
+            'description' => "Deleted research news: {$title}",
+            'ip_address' => $request->ip(),
+            'user_agent' => $request->userAgent(),
+            'metadata' => ['news_post_id' => $postId],
+        ]);
 
         return response()->json(['success' => true, 'message' => 'Post deleted.']);
     }
@@ -334,11 +462,10 @@ class NewsController extends Controller
     /**
      * Save an uploaded photo, replacing any previous one.
      *
-     * The file is stored byte-for-byte: this machine has neither GD nor
-     * Imagick, so there is nothing to resize or re-encode with. That is why
-     * the size limit and the mime whitelist are the only defence, and why
-     * `mimetypes:` is used rather than `mimes:` — it reads the file's actual
-     * type instead of trusting the extension.
+     * When PHP GD with WebP support is available, heavy (>100 KB) or oversized
+     * (>1600px wide) uploads are resized and compressed to WebP so landing-page
+     * slides load quickly over mobile/tunnel connections. Tiny uploads or hosts
+     * without GD fall back cleanly to byte-for-byte storage.
      */
     private function storeImage(NewsPost $post, Request $request): void
     {
@@ -349,10 +476,125 @@ class NewsController extends Controller
         $this->deleteImage($post);
 
         $file = $request->file('image');
+        $optimized = $this->tryOptimizeImageToWebp($file);
+
+        if ($optimized !== null) {
+            $post->image_path = $optimized['path'];
+            $post->image_mime = 'image/webp';
+
+            return;
+        }
+
         $path = $file->store(self::IMAGE_DIR);
 
         $post->image_path = $path;
         $post->image_mime = $file->getMimeType();
+    }
+
+    /**
+     * Convert heavy or oversized JPEG/PNG/WebP uploads into a resized WebP.
+     * Returns ['path' => string] on improvement, or null to keep the original.
+     */
+    private function tryOptimizeImageToWebp(UploadedFile $file): ?array
+    {
+        if (!extension_loaded('gd') || !function_exists('imagewebp')) {
+            return null;
+        }
+
+        $realPath = $file->getRealPath();
+        if (!$realPath || !is_readable($realPath)) {
+            return null;
+        }
+
+        $originalBytes = @filesize($realPath) ?: 0;
+        $info = @getimagesize($realPath);
+        if (!$info || empty($info[0]) || empty($info[1])) {
+            return null;
+        }
+
+        [$width, $height] = [(int) $info[0], (int) $info[1]];
+        $needsResize = $width > self::MAX_IMAGE_WIDTH;
+        if (!$needsResize && $originalBytes < self::OPTIMIZE_MIN_BYTES) {
+            return null;
+        }
+
+        $mime = $file->getMimeType();
+        $source = match ($mime) {
+            'image/jpeg' => @imagecreatefromjpeg($realPath),
+            'image/png' => @imagecreatefrompng($realPath),
+            'image/webp' => function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($realPath) : false,
+            default => false,
+        };
+
+        if (!$source) {
+            return null;
+        }
+
+        // Respect camera EXIF orientation for JPEGs before resizing.
+        if ($mime === 'image/jpeg' && function_exists('exif_read_data')) {
+            $exif = @exif_read_data($realPath);
+            $orientation = (int) ($exif['Orientation'] ?? 1);
+            $rotated = match ($orientation) {
+                3 => @imagerotate($source, 180, 0),
+                6 => @imagerotate($source, -90, 0),
+                8 => @imagerotate($source, 90, 0),
+                default => false,
+            };
+            if ($rotated) {
+                imagedestroy($source);
+                $source = $rotated;
+                $width = imagesx($source);
+                $height = imagesy($source);
+                $needsResize = $width > self::MAX_IMAGE_WIDTH;
+            }
+        }
+
+        $target = $source;
+        if ($needsResize) {
+            $newWidth = self::MAX_IMAGE_WIDTH;
+            $newHeight = max(1, (int) round($height * ($newWidth / $width)));
+            $canvas = imagecreatetruecolor($newWidth, $newHeight);
+            imagealphablending($canvas, false);
+            imagesavealpha($canvas, true);
+            $transparent = imagecolorallocatealpha($canvas, 0, 0, 0, 127);
+            imagefilledrectangle($canvas, 0, 0, $newWidth, $newHeight, $transparent);
+            imagecopyresampled($canvas, $source, 0, 0, 0, 0, $newWidth, $newHeight, $width, $height);
+            imagedestroy($source);
+            $target = $canvas;
+        } elseif (!imageistruecolor($target)) {
+            imagepalettetotruecolor($target);
+            imagealphablending($target, true);
+            imagesavealpha($target, true);
+        }
+
+        $tmpWebp = tempnam(sys_get_temp_dir(), 'newswebp');
+        if (!$tmpWebp) {
+            imagedestroy($target);
+
+            return null;
+        }
+
+        $ok = @imagewebp($target, $tmpWebp, self::WEBP_QUALITY);
+        imagedestroy($target);
+
+        if (!$ok || !is_readable($tmpWebp)) {
+            @unlink($tmpWebp);
+
+            return null;
+        }
+
+        $webpBytes = @filesize($tmpWebp) ?: 0;
+        if ($webpBytes <= 0 || (!$needsResize && $webpBytes >= $originalBytes)) {
+            @unlink($tmpWebp);
+
+            return null;
+        }
+
+        $relativePath = self::IMAGE_DIR . '/' . Str::random(40) . '.webp';
+        $stored = Storage::put($relativePath, file_get_contents($tmpWebp));
+        @unlink($tmpWebp);
+
+        return $stored ? ['path' => $relativePath] : null;
     }
 
     private function deleteImage(NewsPost $post): void
