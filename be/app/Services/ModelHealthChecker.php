@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Model;
 use App\Services\Notifier;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Collection;
@@ -12,9 +13,9 @@ use Illuminate\Support\Facades\Http;
 /**
  * Determines whether a remotely deployed inference model is reachable.
  *
- * The models run as FastAPI apps on a remote GPU, exposed through an
- * ngrok tunnel. Legacy workers expose one `POST /predict`; multi-model workers
- * expose `GET /models` and one `POST /predict/{model_name}` per catalogue row.
+ * Models run as FastAPI apps on a remote GPU. Legacy workers expose one
+ * `POST /predict`; multi-model workers expose `GET /models` and one
+ * `POST /predict/{model_name}` per catalogue row.
  *
  * We therefore probe with a cheap GET instead of posting a fake body:
  *
@@ -24,8 +25,8 @@ use Illuminate\Support\Facades\Http;
  *  - A 422/405 response actually *proves* the app is alive: only a running
  *    FastAPI instance can validate a request and reject it.
  *
- * The probe targets the tunnel root rather than `/predict` so we never risk
- * triggering a real GPU inference.
+ * The probe targets the worker root or catalogue rather than `/predict`, so
+ * we never risk triggering a real GPU inference.
  */
 class ModelHealthChecker
 {
@@ -86,10 +87,14 @@ class ModelHealthChecker
 
         try {
             $startTime = microtime(true);
+            $worker = app(WorkerRequest::class);
 
-            $response = app(WorkerRequest::class)
-                ->for($model, self::TIMEOUT_SECONDS)
-                ->get($this->healthUrl($model));
+            $response = $worker->sendWithFallback(
+                $this->healthUrl($model),
+                fn (string $url) => $worker
+                    ->for($model, self::TIMEOUT_SECONDS)
+                    ->get($url)
+            );
 
             return $this->interpret(
                 $model,
@@ -154,50 +159,66 @@ class ModelHealthChecker
             return $results;
         }
 
-        $startTime = microtime(true);
-
-        // A pool hands out its own builder, so the per-model settings are
-        // applied to that rather than built from the facade — but they are the
-        // same settings, from the same place, as every other worker call.
         $worker = app(WorkerRequest::class);
+        $candidateUrls = [];
+        foreach ($probeable as $model) {
+            $candidateUrls[$model->id] = $worker->candidateUrls($this->healthUrl($model));
+        }
 
-        $responses = Http::pool(fn (Pool $pool) => array_map(
-            fn (Model $model) => $worker
-                ->configure($pool->timeout(self::TIMEOUT_SECONDS), $model)
-                ->get($this->healthUrl($model)),
-            $probeable
-        ));
+        $pending = $probeable;
+        $attempt = 0;
 
-        // Fallback only. A pooled request carries its own transfer time; the
-        // wall clock covers the whole pool, so using it for every model would
-        // let one slow endpoint report all the others as `trouble`.
-        $wallClockMs = round((microtime(true) - $startTime) * 1000, 2);
+        while ($pending !== []) {
+            $startTime = microtime(true);
+            $responses = Http::pool(fn (Pool $pool) => array_map(
+                fn (Model $model) => $worker
+                    ->configure($pool->timeout(self::TIMEOUT_SECONDS), $model)
+                    ->connectTimeout(3)
+                    ->get($candidateUrls[$model->id][$attempt]),
+                $pending
+            ));
 
-        foreach ($probeable as $index => $model) {
-            $response = $responses[$index] ?? null;
+            // Use this round's wall clock only; fallback rounds are separate.
+            $wallClockMs = round((microtime(true) - $startTime) * 1000, 2);
+            $nextPending = [];
 
-            if ($response instanceof \Throwable) {
-                $results[$model->id] = $this->persist(
-                    $model, 'offline', null,
-                    $this->cleanMessage($response->getMessage()),
-                    self::REASON_UNREACHABLE
+            foreach ($pending as $index => $model) {
+                $response = $responses[$index] ?? null;
+
+                if ($response instanceof ConnectionException
+                    && $worker->isSafeToFailover($response)
+                    && isset($candidateUrls[$model->id][$attempt + 1])) {
+                    $nextPending[] = $model;
+
+                    continue;
+                }
+
+                if ($response instanceof \Throwable) {
+                    $results[$model->id] = $this->persist(
+                        $model, 'offline', null,
+                        $this->cleanMessage($response->getMessage()),
+                        self::REASON_UNREACHABLE
+                    );
+
+                    continue;
+                }
+
+                if (! $response instanceof Response) {
+                    $results[$model->id] = $this->persist(
+                        $model, 'offline', null, 'No response from the probe',
+                        self::REASON_UNREACHABLE
+                    );
+
+                    continue;
+                }
+
+                $results[$model->id] = $this->interpret(
+                    $model, $response, $this->elapsedMs($response, $wallClockMs)
                 );
-
-                continue;
             }
 
-            if (! $response instanceof Response) {
-                $results[$model->id] = $this->persist(
-                    $model, 'offline', null, 'No response from the probe',
-                    self::REASON_UNREACHABLE
-                );
-
-                continue;
-            }
-
-            $results[$model->id] = $this->interpret(
-                $model, $response, $this->elapsedMs($response, $wallClockMs)
-            );
+            $pending = $nextPending;
+            $attempt++;
         }
 
         return $results;
@@ -310,8 +331,8 @@ class ModelHealthChecker
     }
 
     /**
-     * Reduce a prediction URL to the tunnel root so the probe never triggers
-     * an inference run. `https://x.ngrok-free.dev/predict` -> `https://x.ngrok-free.dev/`
+     * Reduce a prediction URL to the worker root so the probe never triggers
+     * an inference run.
      */
     public function probeUrl(string $endpointUrl): string
     {

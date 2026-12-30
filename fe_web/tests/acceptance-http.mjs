@@ -2,7 +2,7 @@
 // Requires isolated Laravel/TUF/Next processes described in tests/Acceptance.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile, access, unlink } from 'node:fs/promises';
+import { readFile, writeFile, access, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { execFileSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';

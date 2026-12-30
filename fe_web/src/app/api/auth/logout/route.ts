@@ -24,7 +24,7 @@ export async function POST(request: Request) {
   const response = NextResponse.json({ success: true, message: "Logout berhasil." });
   response.cookies.set(AUTH_COOKIE_NAME, "", {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: (request.headers.get("x-forwarded-proto")?.split(",")[0].trim() ?? new URL(request.url).protocol.replace(":", "")) === "https",
     sameSite: "lax",
     path: "/",
     maxAge: 0,

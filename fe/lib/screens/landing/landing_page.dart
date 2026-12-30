@@ -106,6 +106,19 @@ class _LandingPageState extends State<LandingPage> {
             children: [
               // Clean minimalist header (Left Hamburger -> Sidebar, Right BRIN + DeepCT-AI)
               _buildHeader(context),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  _isMobile(context) ? 16 : 40,
+                  8,
+                  _isMobile(context) ? 16 : 40,
+                  0,
+                ),
+                child: Align(
+                  key: const Key('landing-language-control'),
+                  alignment: Alignment.centerRight,
+                  child: const LanguageToggleChip(),
+                ),
+              ),
 
               // Active section scrolls independently while footer stays pinned evenly at bottom
               Expanded(
@@ -183,7 +196,6 @@ class _LandingPageState extends State<LandingPage> {
             onPressed: () => _scaffoldKey.currentState?.openDrawer(),
             icon: const Icon(Icons.menu, size: 24),
           ),
-          const LanguageToggleChip(darkBackground: true),
           const SizedBox(width: 4),
           const ConnectionStatusDot(darkBackground: true),
           const SizedBox(width: 6),

@@ -37,6 +37,11 @@ return Application::configure(basePath: dirname(__DIR__))
             'account.access' => \App\Http\Middleware\EnsureAccountAccess::class,
         ]);
 
+        // There is no server-rendered login page to send an anonymous caller to.
+        // Without this, a request with no Accept header looks up a `login` route
+        // that does not exist and answers 500 instead of 401.
+        $middleware->redirectGuestsTo(fn (Request $request) => $request->is('api/*') ? null : '/');
+
         $middleware->validateCsrfTokens(except: [
             'api/*',
         ]);

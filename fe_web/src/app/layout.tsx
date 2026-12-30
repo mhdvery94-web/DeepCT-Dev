@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Nunito_Sans } from "next/font/google";
 import type { ReactNode } from "react";
 import { ConnectionStatus } from "@/components/connection-status";
+import { DownloadNotificationCenter } from "@/components/download-notifications";
 import { LocaleProvider } from "@/lib/i18n";
 import "./globals.css";
 
@@ -29,6 +30,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <LocaleProvider>
           <ConnectionStatus />
+          <DownloadNotificationCenter />
           {children}
         </LocaleProvider>
       </body>

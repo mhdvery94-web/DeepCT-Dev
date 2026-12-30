@@ -1,43 +1,84 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:path_provider/path_provider.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
-/// Writes [bytes] to a file named [filename] in the platform's download
-/// location and returns the full path, so the caller can show the user where
-/// it ended up.
+/// Test-only directory override so unit tests stay isolated in a temp folder.
+@visibleForTesting
+Directory? downloadDirectoryOverride;
+
+const MethodChannel _androidDownloadsChannel = MethodChannel(
+  'id.go.brin.neutronct/downloads',
+);
+
+int _nextNotificationId() =>
+    (DateTime.now().microsecondsSinceEpoch & 0x3fffffff) + 1000;
+
+/// Writes [bytes] to a file named [filename] in the platform's public download
+/// location and returns a user-friendly location string.
 ///
-/// On Android this is the app's own external "Download" directory
-/// (`Android/data/<package>/files/Download`), which is readable by any file
-/// manager and needs no runtime storage permission.
+/// On Android this publishes directly into the public `Download/` directory via
+/// `MediaStore.Downloads` (never `Android/data/`) and posts a native Android
+/// status-bar download notification.
 Future<String> saveBytesFile({
   required String filename,
   required Uint8List bytes,
   String mimeType = 'application/octet-stream',
 }) async {
+  if (Platform.isAndroid) {
+    final saved = await _saveViaAndroidPublicDownloads(
+      filename: filename,
+      mimeType: mimeType,
+      writeTemp: (tempFile) => tempFile.writeAsBytes(bytes, flush: true),
+    );
+    if (saved != null) return saved;
+  }
+
   final directory = await _downloadDirectory();
   final file = File('${directory.path}${Platform.pathSeparator}$filename');
-
   await file.writeAsBytes(bytes, flush: true);
-
   return file.path;
 }
 
 /// Write a response to a temporary file and publish it only after its digest
 /// matches the server's header. A truncated download never replaces a good one.
+///
+/// On Android, displays live download progress in the system status bar and
+/// publishes the verified archive directly into the public `Download/` folder.
 Future<String> saveVerifiedStream({
   required String filename,
   required Stream<Uint8List> bytes,
   required String expectedMd5,
   void Function(int received)? onProgress,
+  int? totalBytes,
+  String mimeType = 'application/zip',
 }) async {
-  final directory = await _downloadDirectory();
-  var target = File('${directory.path}${Platform.pathSeparator}$filename');
+  final useAndroidPublic = Platform.isAndroid;
+  final notificationId = _nextNotificationId();
+
+  Directory stagingDir;
+  if (useAndroidPublic) {
+    stagingDir = await getTemporaryDirectory();
+    await _invokeAndroidQuiet('ensureNotificationPermission');
+    await _invokeAndroidQuiet('updateProgress', {
+      'id': notificationId,
+      'title': 'Mengunduh berkas DeepCT-AI',
+      'filename': filename,
+      'progress': 0,
+      'max': 100,
+      'indeterminate': totalBytes == null || totalBytes <= 0,
+    });
+  } else {
+    stagingDir = await _downloadDirectory();
+  }
+
+  var target = File('${stagingDir.path}${Platform.pathSeparator}$filename');
   if (await target.exists()) {
     target = File(
-      '${directory.path}${Platform.pathSeparator}'
+      '${stagingDir.path}${Platform.pathSeparator}'
       '${DateTime.now().microsecondsSinceEpoch}_$filename',
     );
   }
@@ -50,6 +91,8 @@ Future<String> saveVerifiedStream({
     ),
   );
   var received = 0;
+  var lastNotifPct = -1;
+  var lastNotifAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   try {
     handle = await partial.open(mode: FileMode.write);
@@ -58,6 +101,26 @@ Future<String> saveVerifiedStream({
       hash.add(chunk);
       received += chunk.length;
       onProgress?.call(received);
+
+      if (useAndroidPublic && totalBytes != null && totalBytes > 0) {
+        final pct = ((received / totalBytes) * 100).round().clamp(0, 100);
+        final now = DateTime.now();
+        if (pct != lastNotifPct &&
+            (pct == 100 ||
+                (pct - lastNotifPct).abs() >= 2 ||
+                now.difference(lastNotifAt).inMilliseconds >= 400)) {
+          lastNotifPct = pct;
+          lastNotifAt = now;
+          await _invokeAndroidQuiet('updateProgress', {
+            'id': notificationId,
+            'title': 'Mengunduh berkas DeepCT-AI',
+            'filename': filename,
+            'progress': pct,
+            'max': 100,
+            'indeterminate': false,
+          });
+        }
+      }
     }
     hash.close();
     await handle.close();
@@ -67,11 +130,46 @@ Future<String> saveVerifiedStream({
       throw StateError('Download checksum does not match the server response.');
     }
 
+    if (useAndroidPublic) {
+      await _invokeAndroidQuiet('updateProgress', {
+        'id': notificationId,
+        'title': 'Menyimpan ke folder Download…',
+        'filename': filename,
+        'progress': 100,
+        'max': 100,
+        'indeterminate': true,
+      });
+      try {
+        final result = await _androidDownloadsChannel
+            .invokeMapMethod<String, dynamic>('saveToDownloads', {
+              'sourcePath': partial.path,
+              'filename': filename,
+              'mimeType': mimeType,
+              'notificationId': notificationId,
+              'notifyTitle': 'Unduhan selesai',
+              'notifyBody': 'Tersimpan di Download/$filename',
+            });
+        final displayPath = result?['displayPath']?.toString();
+        if (displayPath != null && displayPath.isNotEmpty) {
+          return displayPath;
+        }
+      } on MissingPluginException {
+        // Fallback when running under unit tests without Android Activity channel.
+      }
+    }
+
     await partial.rename(target.path);
     return target.path;
-  } catch (_) {
+  } catch (e) {
     if (handle != null) await handle.close();
     if (await partial.exists()) await partial.delete();
+    if (useAndroidPublic) {
+      await _invokeAndroidQuiet('showError', {
+        'notificationId': notificationId,
+        'title': 'Unduhan gagal',
+        'message': '$filename: $e',
+      });
+    }
     rethrow;
   }
 }
@@ -89,7 +187,64 @@ Future<String> saveTextFile({
   );
 }
 
+Future<String?> _saveViaAndroidPublicDownloads({
+  required String filename,
+  required String mimeType,
+  required Future<void> Function(File tempFile) writeTemp,
+}) async {
+  final notificationId = _nextNotificationId();
+  File? tempFile;
+  try {
+    await _invokeAndroidQuiet('ensureNotificationPermission');
+    final tempDir = await getTemporaryDirectory();
+    tempFile = File(
+      '${tempDir.path}${Platform.pathSeparator}'
+      '${DateTime.now().microsecondsSinceEpoch}_$filename',
+    );
+    await writeTemp(tempFile);
+
+    final result = await _androidDownloadsChannel
+        .invokeMapMethod<String, dynamic>('saveToDownloads', {
+          'sourcePath': tempFile.path,
+          'filename': filename,
+          'mimeType': mimeType,
+          'notificationId': notificationId,
+          'notifyTitle': 'Unduhan selesai',
+          'notifyBody': 'Tersimpan di Download/$filename',
+        });
+    final displayPath = result?['displayPath']?.toString();
+    if (displayPath != null && displayPath.isNotEmpty) {
+      return displayPath;
+    }
+    return null;
+  } on MissingPluginException {
+    if (tempFile != null && await tempFile.exists()) {
+      await tempFile.delete();
+    }
+    return null;
+  } catch (_) {
+    if (tempFile != null && await tempFile.exists()) {
+      await tempFile.delete();
+    }
+    rethrow;
+  }
+}
+
+Future<void> _invokeAndroidQuiet(
+  String method, [
+  Map<String, dynamic>? args,
+]) async {
+  try {
+    await _androidDownloadsChannel.invokeMethod<dynamic>(method, args);
+  } on MissingPluginException {
+    // Non-Android / unit test environment without native MethodChannel.
+  } catch (_) {
+    // Notification failures must never abort a valid file download.
+  }
+}
+
 Future<Directory> _downloadDirectory() async {
+  if (downloadDirectoryOverride != null) return downloadDirectoryOverride!;
   if (Platform.isAndroid) {
     final dirs = await getExternalStorageDirectories(
       type: StorageDirectory.downloads,

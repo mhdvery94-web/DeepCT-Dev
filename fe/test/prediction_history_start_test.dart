@@ -173,4 +173,28 @@ void main() {
     expect(find.textContaining('Estimasi sisa:'), findsOneWidget);
     await tutup(tester);
   });
+
+  testWidgets('before the first frame, the estimate uses the measured GPU rate', (
+    tester,
+  ) async {
+    // 949 frames took 707 s over the direct Ethernet path (28 December 2026).
+    final service = _FakePredictionService([
+      Prediction.fromJson({
+        'id': 43,
+        'job_id': 'job-43',
+        'status': 'processing',
+        'input_files_count': 950,
+        'output_files_count': 0,
+        'expected_output_files_count': 949,
+        'processing_time_seconds': 0,
+        'created_at': '2026-12-28T01:02:13Z',
+        'model': {'id': 1, 'name': 'Ginet TCD', 'version': 'v1.0'},
+      }),
+    ]);
+
+    await pump(tester, service);
+
+    expect(find.textContaining('Estimasi sisa: ~11m 5'), findsOneWidget);
+    await tutup(tester);
+  });
 }

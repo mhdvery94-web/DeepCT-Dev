@@ -5,6 +5,7 @@ on:
     branches: [develop, staging, main]
   push:
     branches: [develop, staging, main]
+    tags: ["v*"]
   workflow_dispatch:
 
 concurrency:
@@ -40,175 +41,100 @@ jobs:
       - name: Lint and type-check
         run: npm run check && npm test
 
-      - name: Build
-        env:
-          # The public landing page tolerates an unavailable API during build;
-          # runtime deployment selects the real endpoint in the deploy job.
-          LARAVEL_API_BASE_URL: http://127.0.0.1:8000/api
-        run: npm run build
-
       - name: Production dependency audit
         run: npm audit --omit=dev
 
-  deploy:
-    name: Deploy Next.js to Vercel
+  deploy-pi:
+    name: Build and deploy Next.js on Raspberry Pi
     needs: [verify, test-model-cpu]
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    env:
-      VERCEL_TOKEN: ${{ secrets.DEEPCT_WEB_VERCEL_TOKEN || secrets.DEEPCT_DEV_VERCEL_TOKEN || secrets.VERCEL_TOKEN }}
-      VERCEL_ORG_ID: ${{ secrets.DEEPCT_WEB_VERCEL_ORG_ID || secrets.DEEPCT_DEV_VERCEL_ORG_ID || secrets.VERCEL_ORG_ID }}
-      VERCEL_PROJECT_ID: ${{ secrets.DEEPCT_WEB_VERCEL_PROJECT_ID }}
-      VERCEL_PROJECT_NAME: deepct-web
-      LARAVEL_API_BASE_URL: >-
-        ${{ github.ref_name == 'main'
-            && (vars.RASPI_API_BASE_URL || vars.NGROK_RASPI)
-            || github.ref_name == 'staging'
-            && vars.STAGING_API_BASE_URL
-            || github.ref_name == 'develop'
-            && vars.DEVELOP_API_BASE_URL
-            || '' }}
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: [self-hosted, Linux, ARM64, deepct-raspi]
+    concurrency:
+      group: deepct-web-pi-production
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
+      - name: Prepare Pi Node.js runtime
+        run: |
+          set -euo pipefail
+          echo "/opt/node22/bin" >> "$GITHUB_PATH"
+          test "$(PATH="/opt/node22/bin:$PATH" node -p 'process.versions.node.split(".")[0]')" = "22"
 
-      - name: Resolve and configure Vercel project
-        if: env.VERCEL_TOKEN != '' && env.VERCEL_ORG_ID != ''
-        shell: bash
+      - name: Build on Pi and stage release
+        id: build
+        working-directory: fe_web
+        env:
+          DEPLOY_PATH: /var/www/deepct-web
+          STAGE_PATH: /var/www/.deepct-web-stage-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
 
-          PROJECT_REF="${VERCEL_PROJECT_ID:-$VERCEL_PROJECT_NAME}"
-          PROJECT_RESPONSE="$(curl -sS -w $'\n%{http_code}' --get \
-            -H "Authorization: Bearer $VERCEL_TOKEN" \
-            --data-urlencode "teamId=$VERCEL_ORG_ID" \
-            "https://api.vercel.com/v9/projects/$PROJECT_REF")"
-          PROJECT_STATUS="${PROJECT_RESPONSE##*$'\n'}"
-          PROJECT_JSON="${PROJECT_RESPONSE%$'\n'*}"
-          PROJECT_API_QUERY="?teamId=$VERCEL_ORG_ID"
-
-          if [ "$PROJECT_STATUS" = 404 ]; then
-            PROJECT_RESPONSE="$(curl -sS -w $'\n%{http_code}' \
-              -H "Authorization: Bearer $VERCEL_TOKEN" \
-              "https://api.vercel.com/v9/projects/$PROJECT_REF")"
-            PROJECT_STATUS="${PROJECT_RESPONSE##*$'\n'}"
-            PROJECT_JSON="${PROJECT_RESPONSE%$'\n'*}"
-            PROJECT_API_QUERY=""
+          if [ ! -f "$DEPLOY_PATH/.env.production" ]; then
+            echo "::error::The Pi production environment file is missing; refusing to deploy."
+            exit 1
           fi
-
-          if [ "$PROJECT_STATUS" = 404 ] && [ -z "${VERCEL_PROJECT_ID:-}" ]; then
-            PROJECT_RESPONSE="$(curl -sS -w $'\n%{http_code}' -X POST \
-              -H "Authorization: Bearer $VERCEL_TOKEN" \
-              -H 'Content-Type: application/json' \
-              --data '{"name":"deepct-web","rootDirectory":"fe_web","framework":"nextjs"}' \
-              "https://api.vercel.com/v11/projects?teamId=$VERCEL_ORG_ID")"
-            PROJECT_STATUS="${PROJECT_RESPONSE##*$'\n'}"
-            PROJECT_JSON="${PROJECT_RESPONSE%$'\n'*}"
-            PROJECT_API_QUERY="?teamId=$VERCEL_ORG_ID"
-          fi
-
-          if [ "$PROJECT_STATUS" != 200 ]; then
-            echo "::error::Vercel project lookup or creation failed with HTTP $PROJECT_STATUS."
+          if [ -e "$STAGE_PATH" ]; then
+            echo "::error::Staging path already exists: $STAGE_PATH"
             exit 1
           fi
 
-          PROJECT_ID="$(jq -r '.id // empty' <<< "$PROJECT_JSON")"
-          PROJECT_ACCOUNT_ID="$(jq -r '.accountId // empty' <<< "$PROJECT_JSON")"
+          sudo -n install -d -o "$(id -un)" -g "$(id -gn)" "$STAGE_PATH"
+          rsync -a "$DEPLOY_PATH"/ "$STAGE_PATH"/
+          rsync -a --delete \
+            --exclude='.env.production' \
+            --exclude='.env.local' \
+            --exclude='node_modules/' \
+            --exclude='.next/' \
+            --exclude='.git/' \
+            "$GITHUB_WORKSPACE/fe_web/" "$STAGE_PATH"/
 
-          if [ -z "$PROJECT_ID" ] || [ -z "$PROJECT_ACCOUNT_ID" ]; then
-            echo "::error::Vercel project '$VERCEL_PROJECT_NAME' returned incomplete identity data."
-            exit 1
-          fi
+          chmod 600 "$STAGE_PATH/.env.production"
+          cd "$STAGE_PATH"
+          npm ci --no-audit --no-fund
+          npm run build
 
-          ROOT_DIRECTORY="$(jq -r '.rootDirectory // empty' <<< "$PROJECT_JSON")"
-          FRAMEWORK="$(jq -r '.framework // empty' <<< "$PROJECT_JSON")"
-          if [ "$ROOT_DIRECTORY" != fe_web ] || [ "$FRAMEWORK" != nextjs ]; then
-            UPDATED_PROJECT="$(curl -fsS -X PATCH \
-              -H "Authorization: Bearer $VERCEL_TOKEN" \
-              -H 'Content-Type: application/json' \
-              --data '{"rootDirectory":"fe_web","framework":"nextjs"}' \
-              "https://api.vercel.com/v9/projects/$PROJECT_ID$PROJECT_API_QUERY")"
-
-            if [ "$(jq -r '.rootDirectory // empty' <<< "$UPDATED_PROJECT")" != fe_web ] \
-              || [ "$(jq -r '.framework // empty' <<< "$UPDATED_PROJECT")" != nextjs ]; then
-              echo "::error::Vercel did not retain the required fe_web/Next.js project settings."
-              exit 1
-            fi
-          fi
-
-          echo "VERCEL_PROJECT_ID=$PROJECT_ID" >> "$GITHUB_ENV"
-          echo "VERCEL_ORG_ID=$PROJECT_ACCOUNT_ID" >> "$GITHUB_ENV"
-
-      - name: Validate deployment configuration
-        id: deployment-config
-        shell: bash
+      - name: Activate release and verify
+        env:
+          DEPLOY_PATH: /var/www/deepct-web
+          STAGE_PATH: /var/www/.deepct-web-stage-${{ github.run_id }}-${{ github.run_attempt }}
+          BACKUP_PATH: /var/www/.deepct-web-rollback-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
 
-          if [ -z "${VERCEL_TOKEN:-}" ] || [ -z "${VERCEL_ORG_ID:-}" ] || [ -z "${VERCEL_PROJECT_ID:-}" ]; then
-            if [ "${{ github.ref_name }}" = develop ]; then
-              echo "::warning::Next.js Vercel project credentials or project lookup are not configured yet; verification passed and the develop deployment is skipped."
-              echo "enabled=false" >> "$GITHUB_OUTPUT"
+          if [ -e "$BACKUP_PATH" ]; then
+            echo "::error::Rollback path already exists: $BACKUP_PATH"
+            exit 1
+          fi
+
+          sudo -n mv "$DEPLOY_PATH" "$BACKUP_PATH"
+          if ! sudo -n mv "$STAGE_PATH" "$DEPLOY_PATH"; then
+            sudo -n mv "$BACKUP_PATH" "$DEPLOY_PATH"
+            exit 1
+          fi
+
+          rollback() {
+            echo "::error::Pi web health check failed; restoring previous release."
+            sudo -n mv "$DEPLOY_PATH" "${DEPLOY_PATH}.failed-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            sudo -n mv "$BACKUP_PATH" "$DEPLOY_PATH"
+            sudo -n systemctl restart deepct-web.service
+          }
+
+          if ! sudo -n systemctl restart deepct-web.service; then
+            rollback
+            exit 1
+          fi
+
+          for attempt in {1..20}; do
+            if curl --fail --silent --show-error --max-time 5 http://127.0.0.1:3000/ >/dev/null \
+              && curl --fail --silent --show-error --max-time 5 http://127.0.0.1:3000/api/health >/dev/null; then
+              echo "Pi Next.js and API routes are healthy."
               exit 0
             fi
-            echo "::error::Configure the deepct-web project and a DeepCT/Vercel token plus organization ID."
-            exit 1
-          fi
+            sleep 3
+          done
 
-          if [ -z "${LARAVEL_API_BASE_URL:-}" ]; then
-            if [ "${{ github.ref_name }}" = develop ]; then
-              echo "::warning::DEVELOP_API_BASE_URL is not configured yet; verification passed and the develop deployment is skipped."
-              echo "enabled=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "::error::No API URL is configured for branch '${{ github.ref_name }}'."
-            echo "Use DEVELOP_API_BASE_URL, STAGING_API_BASE_URL, or RASPI_API_BASE_URL as appropriate."
-            exit 1
-          fi
-
-          case "$LARAVEL_API_BASE_URL" in
-            https://*/api|https://*/api/) ;;
-            *)
-              echo "::error::LARAVEL_API_BASE_URL must be HTTPS and end in /api."
-              exit 1
-              ;;
-          esac
-
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-
-      - name: Pull Vercel project settings
-        if: steps.deployment-config.outputs.enabled == 'true'
-        shell: bash
-        run: |
-          ENVIRONMENT=preview
-          if [ "${{ github.ref_name }}" = main ]; then ENVIRONMENT=production; fi
-          npx --yes vercel@latest pull --yes --environment="$ENVIRONMENT" --token="$VERCEL_TOKEN"
-
-      - name: Build with Vercel
-        if: steps.deployment-config.outputs.enabled == 'true'
-        shell: bash
-        run: |
-          PROD=""
-          if [ "${{ github.ref_name }}" = main ]; then PROD="--prod"; fi
-          npx --yes vercel@latest build $PROD --token="$VERCEL_TOKEN"
-
-      - name: Deploy prebuilt output
-        if: steps.deployment-config.outputs.enabled == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          PROD=""
-          if [ "${{ github.ref_name }}" = main ]; then PROD="--prod"; fi
-          npx --yes vercel@latest deploy --prebuilt $PROD \
-            --env LARAVEL_API_BASE_URL="$LARAVEL_API_BASE_URL" \
-            --token="$VERCEL_TOKEN" | tee deployment-url.txt
-          URL="$(tail -1 deployment-url.txt)"
-          case "$URL" in
-            https://*) ;;
-            *) echo "::error::Vercel returned no deployment URL."; exit 1 ;;
-          esac
-          echo "### Next.js deployment" >> "$GITHUB_STEP_SUMMARY"
-          echo "$URL" >> "$GITHUB_STEP_SUMMARY"
+          rollback
+          exit 1

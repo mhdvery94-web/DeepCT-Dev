@@ -6,8 +6,12 @@ const internalApiOrigin = (
   "http://127.0.0.1:8000"
 ).trim().replace(/\/+$/, "").replace(/\/api$/, "");
 
+const isProduction = process.env.NODE_ENV === "production";
+
+// Browsers reach Laravel through this server, so its internal address belongs
+// in the policy only while developing.
 const extraConnectSources = [
-  internalApiOrigin,
+  isProduction ? "" : internalApiOrigin,
   (process.env.PUBLIC_API_BASE_URL ?? "").trim().replace(/\/+$/, "").replace(/\/api$/, ""),
 ]
   .filter((origin) => /^https?:\/\//i.test(origin))
@@ -15,8 +19,8 @@ const extraConnectSources = [
   .join(" ");
 
 const connectSrcDirective = extraConnectSources
-  ? `connect-src 'self' https: ${extraConnectSources}`
-  : "connect-src 'self' https:";
+  ? `connect-src 'self' https: wss: ${extraConnectSources}`
+  : "connect-src 'self' https: wss:";
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
@@ -60,6 +64,9 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         headers: [
+          ...(isProduction
+            ? [{ key: "Strict-Transport-Security", value: "max-age=31536000" }]
+            : []),
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

@@ -325,4 +325,12 @@ class AuthTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.user.must_change_password', false);
     }
+
+    /** curl and uptime probes send no Accept header; they must not see a 500. */
+    public function test_an_anonymous_api_call_without_an_accept_header_gets_401(): void
+    {
+        $this->get('/api/user')
+            ->assertUnauthorized()
+            ->assertJsonPath('message', 'Unauthenticated.');
+    }
 }

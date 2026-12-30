@@ -765,7 +765,12 @@ class _PredictionCard extends StatelessWidget {
                   '${LocaleProvider.tr(context, id: 'Durasi', en: 'Duration')} ${_formatDuration(context, prediction.processingTimeSeconds!)}',
                 ),
               if (prediction.isCompleted)
-                _fact(context, prediction.expiryLabel),
+                _fact(
+                  context,
+                  prediction.expiryLabel(
+                    isId: LocaleProvider.isIndonesian(context),
+                  ),
+                ),
             ],
           ),
 
@@ -932,6 +937,9 @@ class _PredictionCard extends StatelessWidget {
   Widget _fact(BuildContext context, String text) =>
       Text(text, style: Theme.of(context).textTheme.bodySmall);
 
+  /// Measured on 28 December 2026: 949 frames in 707 s over direct Ethernet.
+  static const _defaultSecondsPerFrame = 0.75;
+
   static String _formatDuration(BuildContext context, int totalSeconds) {
     final isId = LocaleProvider.isIndonesian(context);
     final s = totalSeconds < 0 ? 0 : totalSeconds;
@@ -990,7 +998,11 @@ class _PredictionCard extends StatelessWidget {
       etaText =
           '~${_formatDuration(context, remainingSec)} (${secPerFrame.toStringAsFixed(1)} ${tr('dtk/f', 's/f')})';
     } else if (expected != null && expected > 0) {
-      etaText = '~${_formatDuration(context, (expected * 1.8).round())}';
+      final estimatedTotalSec = expected * _defaultSecondsPerFrame;
+      final remainingSec = (estimatedTotalSec - elapsedSec)
+          .clamp(1.0, 86400.0)
+          .round();
+      etaText = '~${_formatDuration(context, remainingSec)}';
     } else {
       etaText = tr('Menghitung…', 'Calculating…');
     }

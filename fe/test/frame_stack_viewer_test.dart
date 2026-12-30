@@ -111,6 +111,61 @@ void main() {
     expect(calls.toSet().length, 4);
   });
 
+  testWidgets(
+    'large-stack scrubbing bounds concurrent loads and prioritizes the latest window',
+    (tester) async {
+      final frames = List.generate(
+        120,
+        (i) => PredictionFrame(
+          name: 'frame_${(i + 1).toString().padLeft(3, '0')}.tif',
+          kind: 'input',
+          size: 100,
+        ),
+      );
+      final calls = <String>[];
+      final pending = <String, Completer<Uint8List>>{};
+      var activeLoads = 0;
+      var peakLoads = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FrameStackViewer(
+            frames: frames,
+            initialIndex: 0,
+            loader: (name) {
+              calls.add(name);
+              activeLoads++;
+              if (activeLoads > peakLoads) peakLoads = activeLoads;
+              final completer = Completer<Uint8List>();
+              pending[name] = completer;
+              return completer.future.whenComplete(() => activeLoads--);
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(activeLoads, 2);
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      slider.onChanged!(50);
+      await tester.pump();
+      tester.widget<Slider>(find.byType(Slider)).onChanged!(90);
+      await tester.pump();
+
+      expect(activeLoads, 4);
+      expect(calls, hasLength(4));
+
+      for (final completer in pending.values.toList()) {
+        completer.complete(_png);
+      }
+      await tester.pump();
+
+      expect(peakLoads, lessThanOrEqualTo(4));
+      expect(calls, contains('frame_091.tif'));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('playback is held back until the stack is all in memory', (
     tester,
   ) async {

@@ -8,7 +8,7 @@ import { JoinForm } from "@/components/join-form";
 import { NewsShowcase } from "@/components/news-showcase";
 import { SiteHeader } from "@/components/site-header";
 import { UiIcon, type IconName } from "@/components/ui-icon";
-import { useLocale } from "@/lib/i18n";
+import { LanguageToggle, useLocale } from "@/lib/i18n";
 import type { NewsPost } from "@/lib/types";
 
 export function LandingContent({ posts }: { posts: NewsPost[] }) {
@@ -46,6 +46,11 @@ export function LandingContent({ posts }: { posts: NewsPost[] }) {
   return (
     <>
       <SiteHeader />
+      <div className="bl-language-bar">
+        <div className="bl-container">
+          <LanguageToggle />
+        </div>
+      </div>
       <main>
         <section className="bl-hero" id="home" aria-labelledby="hero-title">
           <div className="bl-container bl-hero__inner">

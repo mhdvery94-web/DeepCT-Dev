@@ -201,14 +201,25 @@ class Prediction {
     return remaining.isNegative ? Duration.zero : remaining;
   }
 
-  /// e.g. "23h left", "45m left", "expired"
-  String get expiryLabel {
-    if (filesDeletedAt != null) return 'expired';
+  /// e.g. "Tersisa 23 jam" / "23h left"; days once there are two or more, since
+  /// an extended retention would otherwise read as thousands of hours.
+  String expiryLabel({required bool isId}) {
+    if (filesDeletedAt != null) return isId ? 'Kedaluwarsa' : 'Expired';
     final remaining = timeUntilExpiry;
     if (remaining == null) return '-';
-    if (remaining == Duration.zero) return 'expiring now';
-    if (remaining.inHours >= 1) return '${remaining.inHours}h left';
-    return '${remaining.inMinutes}m left';
+    if (remaining == Duration.zero) {
+      return isId ? 'Segera dihapus' : 'Expiring now';
+    }
+    if (remaining.inDays >= 2) {
+      final days = remaining.inDays;
+      return isId ? 'Tersisa $days hari' : '${days}d left';
+    }
+    if (remaining.inHours >= 1) {
+      final hours = remaining.inHours;
+      return isId ? 'Tersisa $hours jam' : '${hours}h left';
+    }
+    final minutes = remaining.inMinutes;
+    return isId ? 'Tersisa $minutes menit' : '${minutes}m left';
   }
 
   String get displayName => fileName ?? 'Job ${jobId.split('-').first}';

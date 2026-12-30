@@ -110,38 +110,15 @@ class AnalysisController extends Controller
     }
 
     /**
-     * Estimate wait time in minutes, from how long this platform's jobs
-     * actually take rather than from a guess.
+     * Minutes until this job finishes, or null when it is not in the queue.
      *
-     * The constant used to be five minutes per job, written before a single
-     * run had been measured. Real runs on the current worker take between
-     * fifty seconds and two and a half minutes, so the guess overstated the
-     * wait roughly threefold — and an estimate that is always wrong in the
-     * same direction teaches people to ignore it.
-     *
-     * Twenty jobs, because the number that matters is what the worker is
-     * doing lately: a GPU that has been swapped, or a worker session that came
-     * back slower, should show up here within a day rather than being averaged
-     * away by months of history.
+     * Lives in [QueueBoard] because the administrator's queue screen answers
+     * the same question, and two implementations would disagree the first time
+     * either changed.
      */
     private function estimateWaitTime(AnalysisRecord $prediction): ?int
     {
-        $place = $this->getQueuePosition($prediction);
-
-        return $place === null ? null : $place * $this->minutesPerJob();
-    }
-
-    /**
-     * Average of recent completed runs, with a floor and a cap.
-     *
-     * Lives in [QueueBoard] because the administrator's queue screen answers
-     * the same question, and two implementations of "how long does a run take"
-     * would disagree the first time either changed — surfacing as one person's
-     * screen contradicting the other's.
-     */
-    private function minutesPerJob(): int
-    {
-        return app(QueueBoard::class)->minutesPerJob();
+        return app(QueueBoard::class)->completionMinutes()[$prediction->id] ?? null;
     }
 
     /**
@@ -164,7 +141,7 @@ class AnalysisController extends Controller
         $pending = array_filter($records, fn ($r) => $r->status === 'pending');
 
         $positions = [];
-        $perJob = 0;
+        $minutes = [];
         if ($pending !== []) {
             // Everyone's jobs, not just this user's: a position that counted only
             // your own would say "1" while five other people were ahead of you.
@@ -172,15 +149,15 @@ class AnalysisController extends Controller
             // same place, so the two can never disagree.
             $board = app(QueueBoard::class);
             $positions = $board->positions();
-            $perJob = $board->minutesPerJob();
+            $minutes = $board->completionMinutes();
         }
 
-        return array_map(function ($record) use ($positions, $perJob) {
+        return array_map(function ($record) use ($positions, $minutes) {
             $row = $record->makeHidden(['frame_provenance', 'interpolated_frames', 'validation'])->toArray();
 
             if ($record->status === 'pending' && isset($positions[$record->id])) {
                 $row['queue_position'] = $positions[$record->id];
-                $row['estimated_wait_minutes'] = $positions[$record->id] * $perJob;
+                $row['estimated_wait_minutes'] = $minutes[$record->id] ?? null;
             }
 
             if ($record->status === 'processing') {

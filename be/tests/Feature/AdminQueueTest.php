@@ -188,6 +188,44 @@ class AdminQueueTest extends TestCase
         );
     }
 
+    /** A ten-second job must not inherit the length of the last 2 GB one. */
+    public function test_the_estimate_follows_the_frames_not_the_average_job(): void
+    {
+        $this->record($this->bob, 'completed', 60)
+            ->update(['output_files_count' => 949, 'processing_time_seconds' => 707]);
+        $small = $this->record($this->alice, 'pending', 20);
+        $small->update(['expected_output_files_count' => 47]);
+        $large = $this->record($this->alice, 'pending', 10);
+        $large->update(['expected_output_files_count' => 949]);
+
+        // 47 frames is 35 s; the large job finishes after both, 996 frames in.
+        $this->assertSame([$small->id => 1, $large->id => 13], $this->estimatesFor($this->alice));
+    }
+
+    public function test_a_job_behind_the_next_one_also_waits_for_the_running_one(): void
+    {
+        $this->record($this->bob, 'completed', 60)
+            ->update(['output_files_count' => 100, 'processing_time_seconds' => 100]);
+        $this->record($this->bob, 'processing', 30)
+            ->update(['expected_output_files_count' => 700, 'output_files_count' => 100]);
+        $next = $this->record($this->alice, 'pending', 20);
+        $next->update(['expected_output_files_count' => 60]);
+        $after = $this->record($this->alice, 'pending', 10);
+        $after->update(['expected_output_files_count' => 60]);
+
+        // The apps word the first place "once it starts" and the rest "from now".
+        $this->assertSame([$next->id => 1, $after->id => 12], $this->estimatesFor($this->alice));
+    }
+
+    /** @return array<int, int> */
+    private function estimatesFor(User $owner): array
+    {
+        $rows = $this->apiAs($this->token($owner))->getJson('/api/predictions')->assertOk()->json('data');
+
+        return collect($rows)->where('status', 'pending')->sortBy('id')
+            ->pluck('estimated_wait_minutes', 'id')->all();
+    }
+
     /**
      * `analysis_records.user_id` cascades, so deleting an account takes its
      * queued work with it — the board cannot show an ownerless row because one

@@ -75,7 +75,7 @@ export function QueueMonitor() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
-  const [syncedAt, setSyncedAt] = useState<number>(Date.now());
+  const [syncedAt, setSyncedAt] = useState<number>(0);
   const [tickDelta, setTickDelta] = useState<number>(0);
 
   const inFlight = useRef(false);
@@ -125,7 +125,10 @@ export function QueueMonitor() {
 
   // Adaptive polling: 60s safety-net when WebSocket is connected, 5s fallback otherwise.
   useEffect(() => {
-    void load(false);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void load(false);
+    });
     const intervalMs = rtState === "connected" ? 60_000 : 5_000;
     const timer = window.setInterval(() => {
       if (!document.hidden) void load(true);
@@ -135,6 +138,7 @@ export function QueueMonitor() {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      active = false;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       controllerRef.current?.abort();
@@ -200,11 +204,13 @@ export function QueueMonitor() {
     return () => window.clearInterval(ticker);
   }, [totalJobs, syncedAt]);
 
-  const syncedLabel = new Date(syncedAt).toLocaleTimeString(isId ? "id-ID" : "en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  const syncedLabel = syncedAt > 0
+    ? new Date(syncedAt).toLocaleTimeString(isId ? "id-ID" : "en-GB", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    : tr("Belum diperbarui", "Not updated yet");
 
   const liveSubtitle =
     rtState === "connected"

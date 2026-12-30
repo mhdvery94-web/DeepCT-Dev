@@ -127,7 +127,7 @@ export function PortalShell({ user, children }: { user: DeepCtUser; children: Re
   }, [t]);
 
   useEffect(() => {
-    void fetchCounts();
+    void Promise.resolve().then(() => fetchCounts());
     const intervalMs = realtimeState === "connected" ? 60000 : 30000;
     const timer = window.setInterval(() => {
       if (!document.hidden) void fetchCounts();

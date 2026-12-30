@@ -357,7 +357,7 @@ class _UploadScreenState extends State<UploadScreen> {
         builder: (_) => FrameStackViewer(
           frames: _uploadedFrames,
           initialIndex: 0,
-          loader: (name) => _service.framePreview(id: id, name: name),
+          loader: (name) => _service.framePreview(id: id, name: name, size: 160),
         ),
       ),
     );

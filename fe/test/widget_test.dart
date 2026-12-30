@@ -197,6 +197,13 @@ void main() {
       expect(find.byKey(const Key('landing-brin-banner')), findsOneWidget);
       expect(find.byType(AnimatedAppIcon), findsOneWidget);
       expect(find.byKey(const Key('landing-footer')), findsOneWidget);
+      expect(find.byKey(const Key('landing-language-control')), findsOneWidget);
+      expect(
+        tester.getRect(find.byKey(const Key('landing-language-control'))).top,
+        greaterThanOrEqualTo(
+          tester.getRect(find.byKey(LandingPage.headerKey)).bottom,
+        ),
+      );
     });
 
     testWidgets('sidebar switches cleanly and footer stays pinned identically across tabs', (

@@ -495,6 +495,22 @@ input[type="file"]::file-selector-button { margin-right: 8px; padding: 5px 10px;
 .conn-dot--disconnected { background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, .26); }
 @keyframes connDotPulse { 0%, 100% { transform: scale(1); box-shadow: 0 0 0 2px rgba(245, 158, 11, .20); } 50% { transform: scale(1.12); box-shadow: 0 0 0 5px rgba(245, 158, 11, .42); } }
 
+/* Floating global download notification center */
+.dl-toast-stack { position: fixed; right: 16px; bottom: 16px; z-index: 260; display: grid; gap: 10px; width: min(calc(100vw - 32px), 360px); pointer-events: none; }
+.dl-toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 11px; padding: 12px 14px; border-radius: 12px; background: #0f172a; color: #f8fafc; border: 1px solid rgba(148, 163, 184, .28); box-shadow: 0 14px 34px rgba(15, 23, 42, .28); animation: overlayFadeIn .2s ease-out both; }
+.dl-toast--done { border-color: rgba(34, 197, 94, .55); }
+.dl-toast--error { background: #7f1d1d; border-color: rgba(248, 113, 113, .65); }
+.dl-toast__icon { width: 24px; height: 24px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; flex-shrink: 0; background: rgba(255, 255, 255, .12); color: #fff; margin-top: 1px; }
+.dl-toast--done .dl-toast__icon { background: rgba(34, 197, 94, .22); color: #4ade80; }
+.dl-toast--error .dl-toast__icon { background: rgba(254, 202, 202, .22); color: #fecaca; }
+.dl-toast__body { flex: 1; min-width: 0; display: grid; gap: 2px; font-size: 12.5px; line-height: 1.4; }
+.dl-toast__body strong { font-size: 13px; font-weight: 600; color: #fff; }
+.dl-toast__file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-toast__body small { font-size: 11.5px; color: #94a3b8; }
+.dl-toast--error .dl-toast__body small { color: #fecaca; }
+.dl-toast__close { border: 0; background: transparent; color: #94a3b8; font-size: 18px; line-height: 1; cursor: pointer; padding: 0 2px; flex-shrink: 0; }
+.dl-toast__close:hover { color: #fff; }
+
 .join-privacy-note { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.55; }
 .join-privacy-note a { color: var(--brin-red); font-weight: 600; text-decoration: underline; }
 

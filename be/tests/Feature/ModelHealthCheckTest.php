@@ -162,4 +162,34 @@ class ModelHealthCheckTest extends TestCase
         $this->assertSame('online', $model->status);
         $this->assertTrue($results[$model->id]['skipped'] ?? false);
     }
+
+    public function test_a_pooled_health_check_fails_over_from_direct_to_wifi(): void
+    {
+        config()->set('services.ai_model_server.base_url', 'http://10.10.10.1:8000');
+        config()->set('services.ai_model_server.fallback_base_urls', [
+            'http://192.168.1.136:8000',
+            'http://100.85.210.125:8000',
+        ]);
+        Http::fake([
+            '10.10.10.1:8000/*' => Http::failedConnection('Direct LAN unavailable'),
+            '192.168.1.136:8000/*' => Http::response('', 404),
+            '100.85.210.125:8000/*' => Http::response('', 200),
+        ]);
+
+        $model = $this->model([
+            'endpoint_url' => 'http://100.85.210.125:8000/predict/deepct-tc-d',
+        ]);
+
+        $results = (new ModelHealthChecker())->checkMany(collect([$model]));
+
+        $this->assertSame('online', $results[$model->id]['status']);
+        Http::assertSent(fn ($request) => str_starts_with(
+            (string) $request->url(),
+            'http://192.168.1.136:8000/'
+        ));
+        Http::assertNotSent(fn ($request) => str_starts_with(
+            (string) $request->url(),
+            'http://100.85.210.125:8000/'
+        ));
+    }
 }

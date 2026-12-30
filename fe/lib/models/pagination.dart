@@ -54,9 +54,14 @@ class Pagination {
   bool get isEmpty => total == 0;
 
   /// e.g. "1-15 of 42"
+  ///
+  /// Several endpoints, `GET /predictions` among them, send no `from`/`to`, so
+  /// the range is worked out from the page number when it is missing.
   String get rangeLabel {
     if (isEmpty) return '0 of 0';
-    return '${from ?? 0}-${to ?? 0} of $total';
+    final first = from ?? (currentPage - 1) * perPage + 1;
+    final last = to ?? (currentPage * perPage).clamp(0, total);
+    return '$first-$last of $total';
   }
 }
 

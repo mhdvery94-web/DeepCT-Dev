@@ -237,7 +237,10 @@ export function UnifiedMessages({ isAdmin = false }: { isAdmin?: boolean }) {
 
   // Thread list load & adaptive polling (NO activeId in deps to avoid duplicate fetches on click!).
   useEffect(() => {
-    void loadThreads(false);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadThreads(false);
+    });
     const intervalMs = rtState === "connected" ? 60_000 : 5_000;
     const timer = window.setInterval(() => {
       if (!document.hidden) {
@@ -255,6 +258,7 @@ export function UnifiedMessages({ isAdmin = false }: { isAdmin?: boolean }) {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      active = false;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       threadsControllerRef.current?.abort();

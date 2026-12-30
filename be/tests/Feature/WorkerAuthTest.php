@@ -105,6 +105,55 @@ class WorkerAuthTest extends TestCase
         Http::assertSent(fn($request) => !$request->hasHeader('Authorization'));
     }
 
+    public function test_tuf_requests_fail_over_in_direct_wifi_netbird_order(): void
+    {
+        config()->set('services.ai_model_server.base_url', 'http://10.10.10.1:8000');
+        config()->set('services.ai_model_server.fallback_base_urls', [
+            'http://192.168.1.136:8000',
+            'http://100.85.210.125:8000',
+        ]);
+
+        Http::fake([
+            '10.10.10.1:8000/*' => Http::failedConnection('Direct LAN unavailable'),
+            '192.168.1.136:8000/*' => Http::response('wifi', 200),
+            '100.85.210.125:8000/*' => Http::response('netbird', 200),
+        ]);
+
+        $model = $this->worker([
+            'endpoint_url' => 'http://100.85.210.125:8000/predict/ginet-tcd-revisi',
+        ]);
+        $worker = app(WorkerRequest::class);
+        $attempted = [];
+
+        $response = $worker->sendWithFallback(
+            $model->endpoint_url,
+            function (string $url) use ($worker, $model, &$attempted) {
+                $attempted[] = $url;
+
+                return $worker->for($model, 10)->get($url);
+            }
+        );
+
+        $this->assertSame('wifi', $response->body());
+        $this->assertSame([
+            'http://10.10.10.1:8000/predict/ginet-tcd-revisi',
+            'http://192.168.1.136:8000/predict/ginet-tcd-revisi',
+        ], $attempted);
+    }
+
+    public function test_failover_does_not_rewrite_unconfigured_workers(): void
+    {
+        config()->set('services.ai_model_server.base_url', 'http://10.10.10.1:8000');
+        config()->set('services.ai_model_server.fallback_base_urls', [
+            'http://192.168.1.136:8000',
+            'http://100.85.210.125:8000',
+        ]);
+
+        $url = 'https://worker.example/predict';
+
+        $this->assertSame([$url], app(WorkerRequest::class)->candidateUrls($url));
+    }
+
     // ------------------------------------------- and never comes back out
 
     public function test_the_secret_is_encrypted_at_rest(): void

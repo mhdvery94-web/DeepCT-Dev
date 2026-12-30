@@ -18,7 +18,7 @@ function FrameSequence({ predictionId, completed }: { predictionId: Row["id"]; c
   const [kind, setKind] = useState<FrameFilter>(completed ? "all" : "input");
   const [index, setIndex] = useState(0);
   const [sliderValue, setSliderValue] = useState(0);
-  const [highRes, setHighRes] = useState(false);
+  const [stageSize, setStageSize] = useState<128 | 512 | 1024>(128);
   const [showThumbs, setShowThumbs] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState("");
@@ -46,7 +46,6 @@ function FrameSequence({ predictionId, completed }: { predictionId: Row["id"]; c
   const position = Math.min(index, Math.max(0, visible.length - 1));
   const displayPos = Math.min(sliderValue, Math.max(0, visible.length - 1));
   const current = !loading && !error ? visible[position] : undefined;
-  const stageSize: 512 | 1024 = highRes ? 1024 : 512;
   const currentKey = current ? JSON.stringify([current.kind, current.name, stageSize, attempt, imageAttempt]) : "";
   const isImageLoading = Boolean(currentKey) && loadedKey !== currentKey && imageError !== currentKey;
   const firstThumbnail = Math.floor(position / THUMB_BATCH_SIZE) * THUMB_BATCH_SIZE;
@@ -121,9 +120,9 @@ function FrameSequence({ predictionId, completed }: { predictionId: Row["id"]; c
       {completed && <button type="button" className="button button--secondary" aria-pressed={kind === "all"} onClick={() => selectKind("all")}>{tr("Semua frame", "All frames")} ({frames.length})</button>}
       <button type="button" className="button button--secondary" aria-pressed={kind === "input"} onClick={() => selectKind("input")}>{tr("Frame input", "Input frames")} ({filterPredictionFrames(frames, "input").length})</button>
       {completed && <button type="button" className="button button--secondary" aria-pressed={kind === "output"} onClick={() => selectKind("output")}>{tr("Frame AI", "AI frames")} ({filterPredictionFrames(frames, "output").length})</button>}
-      <button type="button" className="button button--secondary" aria-pressed={highRes} onClick={() => setHighRes((v) => !v)}>
-        {highRes ? "HD 1024px" : tr("Cepat 512px", "Fast 512px")}
-      </button>
+      <button type="button" className="button button--secondary" aria-pressed={stageSize === 128} onClick={() => setStageSize(128)}>{tr("Cepat 128px", "Fast 128px")}</button>
+      <button type="button" className="button button--secondary" aria-pressed={stageSize === 512} onClick={() => setStageSize(512)}>512px</button>
+      <button type="button" className="button button--secondary" aria-pressed={stageSize === 1024} onClick={() => setStageSize(1024)}>HD 1024px</button>
       <button type="button" className="button button--secondary" aria-pressed={showThumbs} onClick={() => setShowThumbs((v) => !v)}>
         {showThumbs ? tr("Sembunyikan thumbnail", "Hide thumbnails") : tr("Tampilkan thumbnail", "Show thumbnails")}
       </button>
@@ -207,7 +206,7 @@ function FrameSequence({ predictionId, completed }: { predictionId: Row["id"]; c
           </div>
         </>
       )}
-      <p className="module-note">{tr("Pratinjau memakai mode ringan 512px (klik HD 1024px untuk resolusi penuh). Unduhan tetap menyimpan TIFF 16-bit asli.", "Previews use lightweight 512px mode (click HD 1024px for full resolution). Downloads always keep original 16-bit TIFF data.")}</p>
+      <p className="module-note">{tr("Mode cepat 128px memakai thumbnail yang sama agar frame yang sudah dilihat tidak perlu diambil ulang. Pilih resolusi lebih tinggi bila perlu; unduhan tetap berisi TIFF 16-bit asli.", "Fast 128px mode reuses the same thumbnails so viewed frames are not fetched again. Choose a higher resolution when needed; downloads always contain the original 16-bit TIFF data.")}</p>
     </>}
   </section>;
 }

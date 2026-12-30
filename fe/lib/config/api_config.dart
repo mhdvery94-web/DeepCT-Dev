@@ -1,15 +1,14 @@
 class ApiConfig {
   /// Backend base URL, including the `/api` prefix.
   ///
-  /// Defaults directly to the Raspberry Pi 5 self-hosted gateway over the
-  /// private NetBird mesh (`http://100.85.94.74:8088/api`) — NO Vercel and
-  /// NO Ngrok tunnel required.
+  /// Defaults to the production HTTPS API (`https://api.deepct-ai.com/api`)
+  /// behind Cloudflare Tunnel on Raspberry Pi 5.
   ///
   /// Every other target is supplied at build time:
   ///
   /// ```
-  /// # Android device over NetBird mesh (default)
-  /// flutter build apk --dart-define=API_BASE_URL=http://100.85.94.74:8088/api
+  /// # Production Android release (default)
+  /// flutter build apk --release --target-platform android-arm64 --dart-define=API_BASE_URL=https://api.deepct-ai.com/api
   ///
   /// # Android emulator talking to the host machine
   /// flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000/api
@@ -18,11 +17,11 @@ class ApiConfig {
   /// flutter run -d chrome --dart-define=API_BASE_URL=http://127.0.0.1:8000/api
   /// ```
   ///
-  /// Plain-HTTP overrides only work on Android, where the manifest sets
-  /// `android:usesCleartextTraffic="true"`.
+  /// A release build refuses cleartext HTTP everywhere. LAN, VPN and localhost
+  /// origins are permitted by the debug source set only.
   static const String baseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://100.85.94.74:8088/api',
+    defaultValue: 'https://api.deepct-ai.com/api',
   );
 
   // Timeouts

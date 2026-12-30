@@ -7,11 +7,21 @@ import { asRow, asRows, backend, BackendError, bytes, display, uploadArchive, ty
 import { useLocale } from "@/lib/i18n";
 import { preparePredictionArchive, validatePredictionFiles } from "@/lib/prediction-files";
 import { subscribeRealtime, useRealtimeState } from "@/lib/reverb-client";
+import { estimatePredictionRemainingSeconds, estimateRemainingSeconds, monotonicNowMs } from "@/lib/upload-estimate";
 
 const activeStatuses = ["pending", "processing"];
 
+type UploadClock = {
+  totalStartedAt: number;
+  phaseStartedAt: number;
+  phase: "preparing" | "uploading" | "validating";
+  baseProgress: number;
+  hasProgress: boolean;
+};
+
 export function PredictionWorkspace() {
-  const { tr } = useLocale();
+  const { locale, tr } = useLocale();
+  const isId = locale === "id";
   const statusLabels: Record<string, string> = {
     uploaded: tr("Siap ditinjau", "Ready for review"),
     pending: tr("Antrean", "Queued"),
@@ -31,6 +41,14 @@ export function PredictionWorkspace() {
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadPhaseKey, setUploadPhaseKey] = useState<"" | "preparing" | "uploading" | "validating">("");
+  const [uploadNowMs, setUploadNowMs] = useState(0);
+  const [uploadTiming, setUploadTiming] = useState<UploadClock>({
+    totalStartedAt: 0,
+    phaseStartedAt: 0,
+    phase: "preparing",
+    baseProgress: 0,
+    hasProgress: false,
+  });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [modelError, setModelError] = useState("");
@@ -41,6 +59,12 @@ export function PredictionWorkspace() {
   const refreshSequence = useRef(0);
   const realtimeState = useRealtimeState();
 
+  useEffect(() => {
+    if (!uploading) return;
+    const timer = window.setInterval(() => setUploadNowMs(monotonicNowMs()), 1000);
+    return () => window.clearInterval(timer);
+  }, [uploading]);
+
   const uploadPhaseLabel =
     uploadPhaseKey === "preparing"
       ? tr("Menyiapkan berkas", "Preparing files")
@@ -49,6 +73,17 @@ export function PredictionWorkspace() {
         : uploadPhaseKey === "validating"
           ? tr("Memvalidasi frame yang diunggah", "Validating uploaded frames")
           : "";
+  const uploadElapsedSeconds = Math.max(
+    0,
+    Math.floor((uploadNowMs - uploadTiming.totalStartedAt) / 1000),
+  );
+  const uploadRemainingSeconds = uploading && uploadTiming.phase !== "validating"
+    ? estimateRemainingSeconds(
+        uploadProgress,
+        uploadTiming.baseProgress,
+        uploadNowMs - uploadTiming.phaseStartedAt,
+      )
+    : undefined;
 
   const loadModels = useCallback(async (signal?: AbortSignal) => {
     try { setModels(asRows((await backend("/me/models", "GET", undefined, signal)).data)); setModelError(""); }
@@ -99,7 +134,9 @@ export function PredictionWorkspace() {
       const id = Number(openParam);
       if (Number.isInteger(id) && id > 0) {
         selection.current = id;
-        setSelectedId(id);
+        void Promise.resolve().then(() => {
+          if (!controller.signal.aborted) setSelectedId(id);
+        });
         void backend("/predictions/" + id, "GET", undefined, controller.signal)
           .then((res) => {
             if (!controller.signal.aborted && selection.current === id) {
@@ -167,12 +204,59 @@ export function PredictionWorkspace() {
     const controller = new AbortController();
     try { validatePredictionFiles(files); } catch (reason) { setError((reason as Error).message); return; }
     if (!modelId) { setError(tr("Pilih model yang tersedia terlebih dahulu.", "Choose an available model first.")); return; }
+    const startedAt = monotonicNowMs();
+    let clock: UploadClock = {
+      totalStartedAt: startedAt,
+      phaseStartedAt: startedAt,
+      phase: "preparing",
+      baseProgress: 0,
+      hasProgress: false,
+    };
+    setUploadTiming(clock);
+    setUploadNowMs(startedAt);
     uploadController.current = controller; setBusy(true); setUploading(true); setError(""); setNotice(""); setUploadProgress(0);
     try {
       setUploadPhaseKey("preparing");
-      const archive = await preparePredictionArchive(files, setUploadProgress, controller.signal);
+      const archive = await preparePredictionArchive(files, (percent) => {
+        setUploadProgress(percent);
+      }, controller.signal);
+      const transferStartedAt = monotonicNowMs();
+      clock = {
+        ...clock,
+        phaseStartedAt: transferStartedAt,
+        phase: "uploading",
+        baseProgress: 0,
+        hasProgress: false,
+      };
+      setUploadTiming(clock);
+      setUploadNowMs(transferStartedAt);
       setUploadPhaseKey("uploading"); setUploadProgress(0);
-      const response = await uploadArchive(archive, { purpose: "prediction", model_id: modelId }, (percent) => { setUploadProgress(percent); if (percent === 100) setUploadPhaseKey("validating"); }, controller.signal);
+      const response = await uploadArchive(archive, { purpose: "prediction", model_id: modelId }, (percent) => {
+        const now = monotonicNowMs();
+        let timingChanged = false;
+        if (clock.phase === "uploading" && !clock.hasProgress && percent > 0) {
+          clock = {
+            ...clock,
+            baseProgress: percent,
+            phaseStartedAt: now,
+            hasProgress: true,
+          };
+          timingChanged = true;
+        }
+        setUploadProgress(percent);
+        if (percent >= 100 && clock.phase !== "validating") {
+          clock = {
+            ...clock,
+            phase: "validating",
+            phaseStartedAt: now,
+            baseProgress: 0,
+            hasProgress: false,
+          };
+          setUploadPhaseKey("validating");
+          timingChanged = true;
+        }
+        if (timingChanged) setUploadTiming(clock);
+      }, controller.signal);
       const row = { ...asRow(response.data), file_name: archive.name, model: models.find((model) => Number(model.id) === modelId) };
       setPage(1); setStatus(""); open(row); setFiles([]); form.reset();
       setNotice(tr("Unggahan selesai. Tinjau frame input di bawah lalu pilih Mulai analisis.", "Upload complete. Review the input frames below, then select Start analysis."));
@@ -219,7 +303,18 @@ export function PredictionWorkspace() {
           catch (reason) { setFiles([]); setError((reason as Error).message); event.target.value = ""; }
         }} /></label>
         {files.length > 0 && <p className="module-note" role="status">{files.length === 1 ? files[0].name : `${files.length} ${tr("frame TIFF dipilih", "TIFF frames selected")}`} · {bytes(files.reduce((sum, file) => sum + file.size, 0))}</p>}
-        {uploading && <div className="prediction-upload-progress" role="status"><span>{uploadPhaseLabel} · {uploadProgress}%</span><progress aria-label={uploadPhaseLabel} value={uploadPhaseKey === "validating" ? undefined : uploadProgress} max={100} /></div>}
+        {uploading && <div className="prediction-upload-progress" role="status">
+          <span>{uploadPhaseLabel} · {uploadProgress}%</span>
+          <progress aria-label={uploadPhaseLabel} value={uploadPhaseKey === "validating" ? undefined : uploadProgress} max={100} />
+          <small className="module-note">
+            {tr(`Berjalan: ${formatDurationClock(uploadElapsedSeconds, isId)}`, `Elapsed: ${formatDurationClock(uploadElapsedSeconds, isId)}`)}
+            {uploadRemainingSeconds !== undefined
+              ? ` · ${tr(`Sisa ~${formatDurationClock(uploadRemainingSeconds, isId)}`, `ETA ~${formatDurationClock(uploadRemainingSeconds, isId)}`)}`
+              : uploadTiming.phase === "validating"
+                ? ` · ${tr("Validasi server sedang berlangsung", "Server validation in progress")}`
+                : ` · ${tr("Menghitung estimasi", "Calculating estimate")}`}
+          </small>
+        </div>}
         <div className="module-actions"><button className="button button--primary" disabled={busy || !files.length || !models.some((m) => m.is_available !== false)}>{uploading ? uploadPhaseLabel + "…" : tr("Unggah & pratinjau", "Upload and preview")}</button><button type="button" className="button button--secondary" disabled={busy} onClick={() => void loadModels()}>{tr("Segarkan model", "Refresh models")}</button>{uploading && <button type="button" className="button button--secondary" onClick={() => uploadController.current?.abort()}>{tr("Jeda unggahan", "Pause upload")}</button>}</div>
       </form>
     </section>
@@ -323,11 +418,10 @@ function PredictionProgress({ prediction }: { prediction: Row }) {
     ? Math.max(0, Math.floor((nowMs - anchorMs) / 1000))
     : Number(prediction.processing_time_seconds ?? 0);
 
-  let etaLabel = "";
-  if (status === "processing" && generated > 0 && expected > generated && elapsedSec > 0) {
-    const remainingSec = Math.round((elapsedSec / generated) * (expected - generated));
-    etaLabel = ` · ETA ~${formatDurationClock(remainingSec, isId)}`;
-  }
+  const remainingSec = status === "processing" && elapsedSec > 0
+    ? estimatePredictionRemainingSeconds(expected, generated, elapsedSec, Number(prediction.processing_time_seconds) || undefined)
+    : undefined;
+  const etaLabel = remainingSec === undefined ? "" : ` · ETA ~${formatDurationClock(remainingSec, isId)}`;
 
   const stageLabels = [
     tr("Diunggah / pratinjau", "Uploaded / preview"),
@@ -337,7 +431,7 @@ function PredictionProgress({ prediction }: { prediction: Row }) {
   ];
   return <div className="prediction-progress" role="status" aria-live="polite">
     <ol className="prediction-steps" aria-label={tr("Tahap analisis", "Analysis stages")}>{stageLabels.map((label, index) => <li key={index} className={stage >= index ? "is-reached" : ""} aria-current={stage === index ? "step" : undefined}><span>{stage > index ? "✓" : index + 1}</span>{label}</li>)}</ol>
-    {status === "pending" && <p><strong>{prediction.queue_position == null ? tr("Menunggu slot antrean.", "Waiting for a queue slot.") : `${tr("Posisi antrean", "Queue position")}: ${prediction.queue_position}.`}</strong>{prediction.estimated_wait_minutes != null ? tr(` Perkiraan tunggu sekitar ${prediction.estimated_wait_minutes} menit.`, ` Estimated wait: about ${prediction.estimated_wait_minutes} minutes.`) : ""}{elapsedSec > 0 ? ` (${tr("Menunggu", "Waiting")}: ${formatDurationClock(elapsedSec, isId)})` : ""}</p>}
+    {status === "pending" && <p><strong>{prediction.queue_position == null ? tr("Menunggu slot antrean.", "Waiting for a queue slot.") : `${tr("Posisi antrean", "Queue position")}: ${prediction.queue_position}.`}</strong>{prediction.estimated_wait_minutes != null ? Number(prediction.queue_position) === 1 ? tr(` Perkiraan selesai sekitar ${prediction.estimated_wait_minutes} menit setelah dimulai.`, ` Usually about ${prediction.estimated_wait_minutes} minute(s) once it starts.`) : tr(` Perkiraan selesai sekitar ${prediction.estimated_wait_minutes} menit dari sekarang.`, ` Usually about ${prediction.estimated_wait_minutes} minute(s) from now.`) : ""}{elapsedSec > 0 ? ` (${tr("Menunggu", "Waiting")}: ${formatDurationClock(elapsedSec, isId)})` : ""}</p>}
     {status === "pending" && typeof prediction.queue_stalled_message === "string" && <p className="module-note">{prediction.queue_stalled_message}</p>}
     {status === "processing" && (
       expected > 0

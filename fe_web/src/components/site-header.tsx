@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Brand } from "@/components/brand";
 import { ConnectionStatusDot } from "@/components/connection-status";
-import { LanguageToggle, useLocale } from "@/lib/i18n";
+import { notifyDownloadComplete } from "@/components/download-notifications";
+import { useLocale } from "@/lib/i18n";
 
 const navItems = [
   ["#home", "nav.home"],
@@ -29,8 +30,18 @@ function formatApkSize(bytes?: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatReleaseDate(value: string | null, locale: "id" | "en"): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(locale === "id" ? "id-ID" : "en-US", {
+    dateStyle: "long",
+    timeZone: "Asia/Jakarta",
+  }).format(date);
+}
+
 export function SiteHeader() {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const [open, setOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [active, setActive] = useState("#home");
@@ -116,13 +127,19 @@ export function SiteHeader() {
   function confirmDownloadApk() {
     if (!release?.available || !release.download_url) return;
     setDownloading(true);
+    const filename = release.filename || "deepct-ai.apk";
     const anchor = document.createElement("a");
     anchor.href = release.download_url;
-    if (release.filename) anchor.download = release.filename;
+    anchor.download = filename;
     anchor.rel = "noopener";
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
+    notifyDownloadComplete(
+      `apk-${Date.now()}`,
+      filename,
+      release.size_bytes ? formatApkSize(release.size_bytes) : undefined,
+    );
     window.setTimeout(() => {
       setDownloading(false);
       setConfirmOpen(false);
@@ -186,8 +203,6 @@ export function SiteHeader() {
             </button>
 
             <ConnectionStatusDot light />
-
-            <LanguageToggle light />
 
             <Link className="button site-nav__login" href="/login">
               {t("nav.login")}
@@ -256,11 +271,24 @@ export function SiteHeader() {
             ) : release?.available ? (
               <>
                 <p className="apk-modal__copy">{t("apk.availableCopy")}</p>
+                <p className="apk-modal__copy">{t("apk.compatibility")}</p>
                 <dl className="apk-modal__meta">
                   <div>
                     <dt>{t("apk.version")}</dt>
                     <dd>v{release.version_name}</dd>
                   </div>
+                  {release.version_code ? (
+                    <div>
+                      <dt>{t("apk.releaseNumber")}</dt>
+                      <dd>#{release.version_code}</dd>
+                    </div>
+                  ) : null}
+                  {formatReleaseDate(release.updated_at, locale) ? (
+                    <div>
+                      <dt>{t("apk.releaseDate")}</dt>
+                      <dd>{formatReleaseDate(release.updated_at, locale)}</dd>
+                    </div>
+                  ) : null}
                   {release.size_bytes ? (
                     <div>
                       <dt>{t("apk.size")}</dt>

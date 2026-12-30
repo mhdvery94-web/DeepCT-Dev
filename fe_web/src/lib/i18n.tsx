@@ -156,10 +156,13 @@ const idDict: Dict = {
   "apk.badge": "Aplikasi Mobile Android",
   "apk.title": "Unduh Aplikasi Mobile?",
   "apk.availableCopy": "Versi baru telah tersedia.",
+  "apk.compatibility": "Satu APK universal ini mendukung perangkat Android ARM dan emulator Android x86_64.",
   "apk.unavailableCopy": "APK belum tersedia di server.",
   "apk.version": "Versi",
+  "apk.releaseNumber": "Nomor rilis",
+  "apk.releaseDate": "Tanggal rilis",
   "apk.size": "Ukuran",
-  "apk.download": "Unduh APK",
+  "apk.download": "Unduh APK (HP & Emulator)",
   "apk.downloading": "Mengunduh…",
 
   // Messaging (Unified Web & Mobile)
@@ -338,10 +341,13 @@ const enDict: Dict = {
   "apk.badge": "Android Mobile App",
   "apk.title": "Download Mobile App?",
   "apk.availableCopy": "A new version is available.",
+  "apk.compatibility": "This universal APK supports ARM Android devices and x86_64 Android emulators.",
   "apk.unavailableCopy": "APK is not available on the server yet.",
   "apk.version": "Version",
+  "apk.releaseNumber": "Release number",
+  "apk.releaseDate": "Release date",
   "apk.size": "Size",
-  "apk.download": "Download APK",
+  "apk.download": "Download APK (Phone & Emulator)",
   "apk.downloading": "Downloading…",
 
   // Messaging
@@ -399,15 +405,21 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>("id");
 
   useEffect(() => {
+    let active = true;
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY);
       if (saved === "id" || saved === "en") {
-        setLocaleState(saved);
         document.documentElement.lang = saved;
+        void Promise.resolve().then(() => {
+          if (active) setLocaleState(saved);
+        });
       }
     } catch {
       // Ignore storage failures in restricted contexts.
     }
+    return () => {
+      active = false;
+    };
   }, []);
 
   const setLocale = useCallback((next: Locale) => {

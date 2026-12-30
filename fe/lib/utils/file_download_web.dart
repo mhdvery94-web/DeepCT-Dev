@@ -42,6 +42,8 @@ Future<String> saveVerifiedStream({
   required Stream<Uint8List> bytes,
   required String expectedMd5,
   void Function(int received)? onProgress,
+  int? totalBytes,
+  String mimeType = 'application/zip',
 }) async {
   final chunks = <JSAny>[];
   Digest? digest;

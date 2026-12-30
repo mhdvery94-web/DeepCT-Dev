@@ -1,6 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  notifyDownloadComplete,
+  notifyDownloadError,
+  notifyDownloadStart,
+} from "@/components/download-notifications";
 import { ModelUploadForm } from "@/components/model-upload-form";
 import { NewsMediaManager } from "@/components/news-media-manager";
 import { Modal } from "@/components/modal";
@@ -315,6 +320,77 @@ export function DataModule({ title }: { title: string }) {
 
   const closeDetail = () => setDetail(undefined);
   const isModelMgmt = title === "Model management";
+  const isActivityLogs = title === "Activity logs";
+
+  async function exportActivityCsv() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+    const filename = `activity_logs_${stamp}.csv`;
+    const toastId = `csv-${Date.now()}`;
+    notifyDownloadStart(
+      toastId,
+      filename,
+      isId ? "Mengumpulkan data log aktivitas…" : "Collecting activity logs…",
+    );
+    try {
+      const allRows: Row[] = [];
+      let currentPage = 1;
+      let lastPage = 1;
+      do {
+        const params = new URLSearchParams({ page: String(currentPage), per_page: "100" });
+        if (search) params.set("search", search);
+        const res = await backend(`${config.path}?${params.toString()}`);
+        allRows.push(...asRows(res.data));
+        lastPage = Number(res.pagination?.last_page ?? 1);
+        currentPage += 1;
+      } while (currentPage <= lastPage && currentPage <= 20);
+
+      const csvEscape = (value: unknown) => {
+        const text = String(value ?? "").replace(/\r?\n/g, " ");
+        return /[",]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+      };
+      const lines = [
+        ["Timestamp", "User", "Email", "Activity Type", "Description", "IP Address"].join(","),
+        ...allRows.map((row) => {
+          const u = row.user && typeof row.user === "object" ? (row.user as Record<string, unknown>) : null;
+          return [
+            row.created_at ?? "",
+            u?.name ?? "",
+            u?.email ?? "",
+            row.activity_type ?? "",
+            row.description ?? "",
+            row.ip_address ?? "",
+          ]
+            .map(csvEscape)
+            .join(",");
+        }),
+      ];
+      const blob = new Blob([`\uFEFF${lines.join("\r\n")}`], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.hidden = true;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+
+      notifyDownloadComplete(
+        toastId,
+        filename,
+        isId ? `${allRows.length} baris diekspor ke folder Unduhan.` : `${allRows.length} rows exported to Downloads.`,
+      );
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : t("common.error");
+      setError(message);
+      notifyDownloadError(toastId, filename, message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const formatTimestamp = (value: unknown) => {
     if (typeof value !== "string" || !value.trim()) return "—";
@@ -479,6 +555,16 @@ export function DataModule({ title }: { title: string }) {
               <button className="button button--secondary" disabled={busy} onClick={() => void refresh()}>
                 {t("common.refresh")}
               </button>
+              {isActivityLogs && (
+                <button
+                  type="button"
+                  className="button button--primary"
+                  disabled={busy}
+                  onClick={() => void exportActivityCsv()}
+                >
+                  {isId ? "Ekspor CSV" : "Export CSV"}
+                </button>
+              )}
               {isModelMgmt && (
                 <button
                   className="button button--teal"

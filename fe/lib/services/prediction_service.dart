@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 
 import '../config/api_config.dart';
@@ -8,7 +10,9 @@ import '../models/prediction.dart';
 import '../models/prediction_frame.dart';
 import '../utils/archive_source.dart';
 import '../utils/file_download.dart';
+import '../utils/frame_preview_cache.dart';
 import 'api_client.dart';
+import 'secure_store.dart';
 import 'upload_resume_store.dart';
 
 /// Result of a completed download, already verified against the checksum the
@@ -39,6 +43,9 @@ class PredictionService {
   /// enough to ride out a lift or a Wi-Fi handover without hammering a server
   /// that is genuinely down.
   static const int _chunkAttempts = 3;
+  static final FramePreviewCache _framePreviewCache = FramePreviewCache(
+    maxBytes: 24 * 1024 * 1024,
+  );
 
   /// GET /predictions
   Future<PaginatedResult<Prediction>> list({
@@ -140,14 +147,21 @@ class PredictionService {
   Future<Uint8List> framePreview({
     required int id,
     required String name,
-    int size = 512,
+    int size = 160,
   }) async {
-    final result = await _api.getBytes(
-      '${ApiConfig.predictions}/$id/frames/${Uri.encodeComponent(name)}/preview'
-      '?size=$size',
-    );
-
-    return result.bytes;
+    final token = await SecureStore.read(ApiClient.tokenKey);
+    final tokenScope = token == null
+        ? 'anonymous'
+        : sha256.convert(utf8.encode(token)).toString();
+    final key =
+        '${ApiConfig.baseUrl}:$tokenScope:$id:${Uri.encodeComponent(name)}:$size';
+    return _framePreviewCache.fetch(key, () async {
+      final result = await _api.getBytes(
+        '${ApiConfig.predictions}/$id/frames/${Uri.encodeComponent(name)}/preview'
+        '?size=$size',
+      );
+      return result.bytes;
+    });
   }
 
   /// Uploads [source] for review, picking the transport that fits.
@@ -457,6 +471,7 @@ class PredictionService {
         filename: filename,
         bytes: result.bytes,
         expectedMd5: expected,
+        totalBytes: total,
         onProgress: (received) {
           if (total != null && total > 0) {
             onProgress?.call((received / total).clamp(0.0, 1.0));

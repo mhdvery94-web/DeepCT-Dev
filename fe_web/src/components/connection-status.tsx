@@ -29,14 +29,17 @@ function useConnectionIndicator(): {
 
   useEffect(() => {
     realtimeRef.current = realtimeState;
-    if (realtimeState === "connected") {
-      setState("connected");
-    } else if (
-      (realtimeState === "connecting" || realtimeState === "reconnecting") &&
-      stateRef.current !== "disconnected"
-    ) {
-      setState("reconnecting");
-    }
+    const timer = window.setTimeout(() => {
+      if (realtimeState === "connected") {
+        setState("connected");
+      } else if (
+        (realtimeState === "connecting" || realtimeState === "reconnecting") &&
+        stateRef.current !== "disconnected"
+      ) {
+        setState("reconnecting");
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [realtimeState]);
 
   const probe = useCallback(async (showYellow = false) => {
@@ -105,7 +108,9 @@ function useConnectionIndicator(): {
       }
     };
 
-    void probe(true).finally(schedule);
+    const initialProbe = window.setTimeout(() => {
+      void probe(true).finally(schedule);
+    }, 0);
 
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
@@ -114,6 +119,7 @@ function useConnectionIndicator(): {
     document.addEventListener("visibilitychange", onVisible);
 
     return () => {
+      window.clearTimeout(initialProbe);
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);

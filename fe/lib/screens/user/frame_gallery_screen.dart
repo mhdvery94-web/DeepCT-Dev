@@ -1,6 +1,5 @@
-import 'dart:collection';
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/prediction.dart';
@@ -31,12 +30,9 @@ class FrameGalleryScreen extends StatefulWidget {
 
 class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
   final PredictionService _service = PredictionService();
-  final LinkedHashMap<String, Uint8List> _cache = LinkedHashMap();
-  final Map<String, Future<Uint8List>> _inflight = {};
 
-  static const int _maxCacheEntries = 80;
   static const int _thumbSize = 160;
-  static const int _fastSize = 512;
+  static const int _fastSize = 160;
   static const int _hdSize = 1024;
 
   bool _isLoading = true;
@@ -90,34 +86,11 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
   }
 
   Future<Uint8List> _preview(String name, int size) {
-    final key = '$name@$size';
-    final cached = _cache.remove(key);
-    if (cached != null) {
-      _cache[key] = cached; // refresh LRU recency
-      return SynchronousFuture<Uint8List>(cached);
-    }
-
-    final existing = _inflight[key];
-    if (existing != null) return existing;
-
-    final future = _service
-        .framePreview(
-          id: widget.prediction.id,
-          name: name,
-          size: size,
-        )
-        .then((bytes) {
-      _cache[key] = bytes;
-      while (_cache.length > _maxCacheEntries) {
-        _cache.remove(_cache.keys.first);
-      }
-      return bytes;
-    }).whenComplete(() {
-      _inflight.remove(key);
-    });
-
-    _inflight[key] = future;
-    return future;
+    return _service.framePreview(
+      id: widget.prediction.id,
+      name: name,
+      size: size,
+    );
   }
 
   List<PredictionFrame> get _visible =>
@@ -227,7 +200,7 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
                 minimumSize: const Size(0, 36),
               ),
               child: Text(
-                _highRes ? 'HD' : '512px',
+                _highRes ? 'HD' : '160px',
                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
               ),
             ),
@@ -423,7 +396,7 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  widget.prediction.expiryLabel,
+                  widget.prediction.expiryLabel(isId: LocaleProvider.isIndonesian(context)),
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 if (generated.length > 1) ...[

@@ -1,26 +1,22 @@
 name: Release
 
-# Builds the clients, deploys the web one, and publishes the lot.
+# Tests the platform and builds/publishes the Android app. The Next.js website
+# is built and deployed to Raspberry Pi by web-next.yml.
 #
-#   any branch   tests, web, and a Vercel preview URL
-#   main         adds Android and iOS, deploys web to production, and refreshes
-#                the rolling `latest` pre-release with all three files
+#   any branch   tests
+#   main         builds Android and refreshes the rolling `latest` pre-release
 #   tag v*       the same, published as a real versioned release, plus Drive
 #   manual run   the same as a tag, minus the release itself
 #
 # WHY IT IS ONE WORKFLOW
 #
-# Deploying used to live in its own file, which meant every push to main ran
-# `flutter build web` twice — once to make the release zip, once to make the
-# thing that got deployed. The `web` job builds it once now and both consumers
-# take the artifact.
+# Flutter is maintained as an Android app only. The Next.js website has its
+# own Pi build/deploy workflow.
 #
 # WHAT MAKES IT FASTER
 #
-# - `web`, `android` and `ios` no longer wait for `test`. They run beside it,
-#   and `publish` is what waits for all four. A red test suite still cannot
-#   publish anything; it just no longer adds its own minutes to the wall clock
-#   before the first build starts.
+# - Android builds do not wait for `test`; `publish` waits for both. A red test
+#   suite still cannot publish anything, but does not delay the build.
 # - Gradle and pub caches. An uncached Android job spends several minutes
 #   re-downloading dependencies that never changed.
 #
@@ -58,13 +54,10 @@ permissions:
   contents: read
 
 env:
-  # Keep in step with fe/vercel-build.sh. This is the SDK the tree is actually
-  # developed and verified against.
+  # This is the SDK the Flutter tree is developed and verified against.
   FLUTTER_VERSION: '3.44.9'
-  # Where the built clients look for the backend. It is compiled in, so it has
-  # to be decided here rather than at run time — and because it is one value for
-  # every target, web, Android, iOS and desktop all talk to whichever backend
-  # wins here.
+  # Where the Android app looks for the backend. It is compiled in, so it has
+  # to be decided here rather than at run time.
   #
   # Preview branches require their own API, including manual runs. Production
   # main/version tags retain the production variables and explicit override.
@@ -203,147 +196,6 @@ jobs:
       - name: Test
         working-directory: be
         run: php artisan test
-
-  web:
-    name: Web
-    needs: preflight
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.pub-cache
-          key: pub-${{ runner.os }}-${{ hashFiles('fe/pubspec.lock') }}
-          restore-keys: pub-${{ runner.os }}-
-
-      - name: Build
-        working-directory: fe
-        run: |
-          echo "Building against $API_BASE_URL"
-          flutter pub get
-          flutter build web --release --dart-define=API_BASE_URL=$API_BASE_URL
-
-      # Twice, deliberately: the zip is what a release ships, the directory is
-      # what the deploy job hands to Vercel. Unzipping to deploy would work too,
-      # and would cost a step on every deployment to save one here.
-      - name: Package
-        working-directory: fe/build/web
-        run: zip -r "$GITHUB_WORKSPACE/brin-neutron-ct-web.zip" .
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web
-          path: brin-neutron-ct-web.zip
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web-dist
-          path: fe/build/web
-
-  vercel:
-    name: Deploy to Vercel
-    needs: [web, test, test-backend, test-model-cpu]
-    runs-on: ubuntu-latest
-    # Vercel's own Git integration is not used: on the Hobby plan with a private
-    # repository it refuses any commit whose author is not the account owner,
-    # which blocked every deployment this project ever made. A deployment made
-    # with a token is attributed to the token's owner, so that check never runs.
-    env:
-      # Keep this deployment isolated from other Vercel projects that use the
-      # legacy generic secret names in the same repository.
-      VERCEL_TOKEN: ${{ secrets.DEEPCT_DEV_VERCEL_TOKEN || secrets.VERCEL_TOKEN }}
-      VERCEL_ORG_ID: ${{ secrets.DEEPCT_DEV_VERCEL_ORG_ID || secrets.VERCEL_ORG_ID }}
-      VERCEL_PROJECT_ID: ${{ secrets.DEEPCT_DEV_VERCEL_PROJECT_ID || secrets.VERCEL_PROJECT_ID }}
-      # Must match the project's **Root Directory** in Vercel → Settings →
-      # Build and Deployment, because the CLI resolves that setting against the
-      # working directory and refuses to deploy when the result does not exist:
-      #
-      #   Error: The provided path ".../deepCT-AI/fe" does not exist.
-      #
-      # That is what the setting `fe` produced here: this job never checks the
-      # repository out — it only downloads the built web files — so there was no
-      # `fe/` to find. The Root Directory is `./` now, which is the right answer
-      # for a prebuilt deployment: nothing is built here, so there is no
-      # subdirectory for Vercel to build *in*.
-      #
-      # If it is ever pointed back at a subdirectory, change this to match and
-      # the output moves with it.
-      VERCEL_ROOT_DIR: .
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: ${{ env.VERCEL_ROOT_DIR }}/.vercel/output/static
-
-      # A prebuilt deployment takes its routing from this file and ignores
-      # vercel.json. The rewrite is what stops a deep link answering 404 on
-      # reload; the cache headers are what stop a visitor being pinned to an
-      # old build for ever.
-      - name: Describe the output
-        run: |
-          set -euo pipefail
-          cat > "$VERCEL_ROOT_DIR/.vercel/output/config.json" <<'JSON'
-          {
-            "version": 3,
-            "routes": [
-              {
-                "src": "^/assets/(.*)$",
-                "headers": { "cache-control": "public, max-age=31536000, immutable" },
-                "continue": true
-              },
-              {
-                "src": "^/(index\\.html|flutter_service_worker\\.js|version\\.json)$",
-                "headers": { "cache-control": "public, max-age=0, must-revalidate" },
-                "continue": true
-              },
-              { "handle": "filesystem" },
-              { "src": "/.*", "dest": "/index.html" }
-            ]
-          }
-          JSON
-
-      - name: Deploy
-        # `pipefail` is the whole reason this reads the way it does. Piping the
-        # CLI into `tee` hands the step `tee`'s exit status, so the first
-        # deployment reported **success** while its log said
-        # "Error: The provided path ... does not exist" and nothing shipped.
-        # A deploy that fails quietly is worse than one that fails.
-        run: |
-          set -euo pipefail
-
-          if [ -z "${VERCEL_TOKEN:-}" ] || [ -z "${VERCEL_ORG_ID:-}" ] || [ -z "${VERCEL_PROJECT_ID:-}" ]; then
-            echo "::error::The DeepCT Vercel credentials are incomplete. Set DEEPCT_DEV_VERCEL_TOKEN, DEEPCT_DEV_VERCEL_ORG_ID, and DEEPCT_DEV_VERCEL_PROJECT_ID."
-            exit 1
-          fi
-
-          PROD=""
-          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            PROD="--prod"
-          fi
-
-          npx --yes vercel@latest deploy --prebuilt $PROD \
-            --token="$VERCEL_TOKEN" | tee url.txt
-
-          URL="$(tail -1 url.txt)"
-
-          case "$URL" in
-            https://*) ;;
-            *)
-              echo "::error::The CLI exited 0 but printed no deployment URL."
-              exit 1
-              ;;
-          esac
-
-          {
-            echo "### Deployed"
-            echo "$URL"
-          } >> "$GITHUB_STEP_SUMMARY"
 
   raspi:
     name: Deploy backend to Raspberry Pi
@@ -692,151 +544,12 @@ jobs:
           name: android
           path: brin-neutron-ct.apk
 
-  linux:
-    name: Linux desktop
-    needs: preflight
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.pub-cache
-          key: pub-${{ runner.os }}-${{ hashFiles('fe/pubspec.lock') }}
-          restore-keys: pub-${{ runner.os }}-
-
-      # Flutter's Linux target compiles against GTK, and the runner image does
-      # not carry the headers. Without them the build fails at CMake configure
-      # time with a missing gtk/gtk.h, which reads like a Flutter problem and is
-      # not one.
-      #
-      # libsecret and jsoncpp are not Flutter's — they are
-      # `flutter_secure_storage_linux`, which stores the auth token in the
-      # system keyring and whose CMakeLists checks for both. The failure names
-      # only the first:
-      #
-      #   The following required packages were not found:
-      #    - libsecret-1>=0.18.4
-      #
-      # A plugin's native dependency is invisible in pubspec.yaml, so the list
-      # below is the only place it is written down.
-      - name: Desktop build dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
-            libsecret-1-dev libjsoncpp-dev
-
-      - name: Build
-        working-directory: fe
-        run: |
-          flutter pub get
-          flutter build linux --release --dart-define=API_BASE_URL=$API_BASE_URL
-
-      - name: Package
-        working-directory: fe/build/linux/x64/release/bundle
-        run: tar -czf "$GITHUB_WORKSPACE/brin-neutron-ct-linux-x64.tar.gz" .
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux
-          path: brin-neutron-ct-linux-x64.tar.gz
-
-  apple:
-    name: iOS and macOS
-    needs: preflight
-    # macOS runners bill at ten times the ubuntu rate, so this stays off feature
-    # branches. On main it runs, because a release is expected to carry every
-    # client.
-    #
-    # Both Apple targets share one runner deliberately. They need the same
-    # toolchain and the same warm pub cache, and a second macOS job would double
-    # the most expensive line on the bill to save a few minutes.
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-    # iOS can only be built on macOS, and this is the whole point of the job:
-    # it produces Apple builds without anyone owning a Mac.
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.pub-cache
-          key: pub-${{ runner.os }}-${{ hashFiles('fe/pubspec.lock') }}
-          restore-keys: pub-${{ runner.os }}-
-
-      # There is no Podfile in the repository — Flutter writes one during the
-      # build from the plugin list — so the CocoaPods spec repo is keyed on the
-      # thing that decides that list.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cocoapods
-          key: pods-${{ runner.os }}-${{ hashFiles('fe/pubspec.lock') }}
-          restore-keys: pods-${{ runner.os }}-
-
-      - name: Build (unsigned)
-        working-directory: fe
-        # --no-codesign because signing needs an Apple Developer account and a
-        # provisioning profile. The result is a real, complete iOS build that
-        # simply cannot be installed on a device until it is signed. Add the
-        # certificate as a secret and drop this flag when that account exists.
-        run: |
-          flutter pub get
-          flutter build ios --release --no-codesign \
-            --dart-define=API_BASE_URL=$API_BASE_URL
-
-      - name: Package iOS
-        working-directory: fe/build/ios/iphoneos
-        run: |
-          mkdir -p Payload
-          cp -R Runner.app Payload/
-          zip -qr "$GITHUB_WORKSPACE/brin-neutron-ct-ios-unsigned.ipa" Payload
-
-      # Unsigned as well, and for the same reason. macOS will refuse to open it
-      # until it is either signed or cleared by hand in System Settings, which
-      # is acceptable for a research tool distributed to a known group.
-      - name: Build macOS
-        working-directory: fe
-        run: flutter build macos --release --dart-define=API_BASE_URL=$API_BASE_URL
-
-      - name: Package macOS
-        working-directory: fe/build/macos/Build/Products/Release
-        run: |
-          APP="$(ls -d *.app | head -1)"
-          echo "Packaging $APP"
-          # `ditto` rather than `zip`: it preserves the resource forks and
-          # symlinks inside a bundle, which a plain zip flattens into something
-          # macOS will not launch.
-          ditto -c -k --sequesterRsrc --keepParent \
-            "$APP" "$GITHUB_WORKSPACE/brin-neutron-ct-macos.zip"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios
-          path: brin-neutron-ct-ios-unsigned.ipa
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos
-          path: brin-neutron-ct-macos.zip
-
   publish:
     name: Publish
     # `test` is here rather than in front of the builds. Nothing is published
     # from a tree that does not pass its own tests; the builds simply no longer
     # queue behind the suite to find that out.
-    needs: [test, test-backend, test-model-cpu, web, android, linux, apple]
+    needs: [test, test-backend, test-model-cpu, android]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
@@ -848,18 +561,8 @@ jobs:
       RCLONE_DRIVE_TOKEN: ${{ secrets.RCLONE_DRIVE_TOKEN }}
       GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
     steps:
-      # By name rather than `merge-multiple`, so the unpacked web directory does
-      # not land in the same folder as the three files being released.
-      - uses: actions/download-artifact@v4
-        with: { name: web, path: dist }
       - uses: actions/download-artifact@v4
         with: { name: android, path: dist }
-      - uses: actions/download-artifact@v4
-        with: { name: ios, path: dist }
-      - uses: actions/download-artifact@v4
-        with: { name: macos, path: dist }
-      - uses: actions/download-artifact@v4
-        with: { name: linux, path: dist }
 
       - name: List what was built
         run: ls -lh dist
@@ -868,15 +571,11 @@ jobs:
       - name: Write the release notes
         run: |
           cat > notes.md <<'MARKDOWN'
-          **Web** — unzip and serve as static files.
           **Android** — `brin-neutron-ct.apk`, universal build.
-          **iOS** — unsigned; signing needs an Apple Developer account.
-          **macOS** — unsigned; macOS will ask before opening it the first time.
-          **Linux** — x64 bundle; needs GTK 3 present on the machine.
           MARKDOWN
           {
             echo
-            echo "All five were compiled against \`${API_BASE_URL}\`."
+            echo "Compiled against \`${API_BASE_URL}\`."
             echo
             echo "Built from \`${GITHUB_SHA}\`."
           } >> notes.md

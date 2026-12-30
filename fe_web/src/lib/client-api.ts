@@ -58,9 +58,10 @@ export function bytes(value: unknown): string {
 }
 
 const MAX_CHUNK_ATTEMPTS = 5;
-const CHUNK_STALL_TIMEOUT_MS = 90_000;
-const CHUNK_RESPONSE_TIMEOUT_MS = 120_000;
-const CHUNK_HARD_TIMEOUT_MS = 300_000;
+// Match the native uploader's 10-minute send and 5-minute response budgets.
+const CHUNK_STALL_TIMEOUT_MS = 10 * 60_000;
+const CHUNK_RESPONSE_TIMEOUT_MS = 5 * 60_000;
+const CHUNK_HARD_TIMEOUT_MS = 15 * 60_000;
 
 function isRetryableChunkError(error: unknown): boolean {
   if (!(error instanceof BackendError)) return true;

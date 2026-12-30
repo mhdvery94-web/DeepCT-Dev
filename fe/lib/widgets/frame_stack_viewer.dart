@@ -75,14 +75,16 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
   /// (e.g., 950–2,200 CT frames) switch to a bounded sliding window so the
   /// phone never runs out of memory or stalls waiting for thousands of frames.
   static const int _eagerThreshold = 40;
-  static const int _windowRadius = 15;
+  static const int _scrubWindowRadius = 1;
+  static const int _playbackWindowRadius = 15;
   static const int _maxWindowBytes = 48;
 
   final Set<int> _inFlight = {};
-  int _windowEpoch = 0;
   int? _lastPrefetchCenter;
 
   bool get _isLargeStack => widget.frames.length > _eagerThreshold;
+  int get _windowRadius =>
+      _playing == null ? _scrubWindowRadius : _playbackWindowRadius;
 
   @override
   void initState() {
@@ -102,79 +104,79 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
     super.dispose();
   }
 
-  Future<void> _prefetchWindow(int center, {bool force = false}) async {
-    if (!force &&
-        _lastPrefetchCenter == center &&
-        (_inFlight.contains(center) || _bytes[center] != null || _errors[center] != null)) {
-      return;
-    }
-    _lastPrefetchCenter = center;
-    final epoch = ++_windowEpoch;
+  void _prefetchWindow(int center) {
     final len = widget.frames.length;
+    if (len == 0) return;
+    _lastPrefetchCenter = center.clamp(0, len - 1);
+    _evictDistantFrames(_lastPrefetchCenter!);
+    _pumpWindow();
+  }
+
+  void _pumpWindow() {
+    final center = _lastPrefetchCenter;
+    final len = widget.frames.length;
+    if (_disposed || center == null || len == 0) return;
+
     final start = (center - _windowRadius).clamp(0, len - 1);
     final end = (center + _windowRadius).clamp(0, len - 1);
-
-    // Evict distant cached frames so memory stays tightly bounded.
-    var cachedCount = 0;
-    for (var i = 0; i < len; i++) {
-      if (_bytes[i] != null) cachedCount++;
-    }
-    if (cachedCount > _maxWindowBytes) {
-      final keepStart = (center - _windowRadius - 8).clamp(0, len - 1);
-      final keepEnd = (center + _windowRadius + 8).clamp(0, len - 1);
-      for (var i = 0; i < len; i++) {
-        if ((i < keepStart || i > keepEnd) && _bytes[i] != null) {
-          _bytes[i] = null;
-          _errors[i] = null;
-        }
-      }
-    }
-
-    final targets = <int>[];
     for (var step = 0; step <= _windowRadius; step++) {
-      final right = center + step;
-      final left = center - step;
-      if (step == 0) {
-        if (_bytes[center] == null && !_inFlight.contains(center)) {
-          targets.add(center);
+      final candidates = step == 0 ? [center] : [center + step, center - step];
+      for (final index in candidates) {
+        if (index < start ||
+            index > end ||
+            _bytes[index] != null ||
+            _errors[index] != null ||
+            _inFlight.contains(index)) {
+          continue;
         }
-        continue;
-      }
-      if (right <= end && _bytes[right] == null && !_inFlight.contains(right)) {
-        targets.add(right);
-      }
-      if (left >= start && _bytes[left] == null && !_inFlight.contains(left)) {
-        targets.add(left);
+        if (_inFlight.length >= _concurrency) return;
+        _inFlight.add(index);
+        unawaited(_loadWindowFrame(index));
       }
     }
-    if (targets.isEmpty) return;
+  }
 
-    var next = 0;
-    Future<void> worker() async {
-      while (!_disposed && epoch == _windowEpoch) {
-        if (next >= targets.length) return;
-        final i = targets[next++];
-        if (_bytes[i] != null || _inFlight.contains(i)) continue;
-        _inFlight.add(i);
-        try {
-          final bytes = await widget.loader(widget.frames[i].name);
-          if (_disposed) return;
-          _bytes[i] = bytes;
-          _errors[i] = null;
-        } catch (e) {
-          if (_disposed) return;
-          _errors[i] = e;
-        } finally {
-          _inFlight.remove(i);
-        }
-        if (_disposed || !mounted) return;
-        setState(() {});
+  Future<void> _loadWindowFrame(int index) async {
+    try {
+      final bytes = await widget.loader(widget.frames[index].name);
+      if (!_disposed && _isInCurrentWindow(index)) {
+        _bytes[index] = bytes;
+        _errors[index] = null;
+        _evictDistantFrames(_lastPrefetchCenter!);
       }
+    } catch (e) {
+      if (!_disposed && _isInCurrentWindow(index)) {
+        _errors[index] = e;
+      }
+    } finally {
+      _inFlight.remove(index);
     }
 
-    await Future.wait(
-      List.generate(_concurrency.clamp(1, targets.length), (_) => worker()),
-    );
+    if (_disposed || !mounted) return;
+    setState(() {});
+    _pumpWindow();
+  }
+
+  bool _isInCurrentWindow(int index) {
+    final center = _lastPrefetchCenter;
+    final len = widget.frames.length;
+    if (center == null || len == 0) return false;
+    return index >= (center - _windowRadius).clamp(0, len - 1) &&
+        index <= (center + _windowRadius).clamp(0, len - 1);
+  }
+
+  void _evictDistantFrames(int center) {
+    final cached = <int>[];
+    for (var i = 0; i < _bytes.length; i++) {
+      if (_bytes[i] != null) cached.add(i);
+    }
+    if (cached.length <= _maxWindowBytes) return;
+
+    cached.sort((a, b) => (a - center).abs().compareTo((b - center).abs()));
+    for (final index in cached.skip(_maxWindowBytes)) {
+      _bytes[index] = null;
+      _errors[index] = null;
+    }
   }
 
   /// Fetch every frame, nearest to the one being looked at first.
@@ -242,12 +244,13 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
     if (_isLargeStack) _prefetchWindow(clamped);
   }
 
-  void _togglePlay() {
+  void _togglePlay({bool prefetch = true}) {
     if (_playing != null) {
       setState(() {
         _playing?.cancel();
         _playing = null;
       });
+      if (prefetch && _isLargeStack) _prefetchWindow(_index);
       return;
     }
 
@@ -272,6 +275,7 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
         },
       );
     });
+    if (_isLargeStack) _prefetchWindow(_index);
   }
 
   void _setFps(int fps) {
@@ -574,7 +578,7 @@ class _FrameStackViewerState extends State<FrameStackViewer> {
               onChanged: (v) {
                 // Stop the animation the moment someone takes the handle:
                 // fighting the timer for the position is never what was meant.
-                if (_playing != null) _togglePlay();
+                if (_playing != null) _togglePlay(prefetch: false);
                 _goTo(v.round());
               },
             ),

@@ -35,5 +35,11 @@ return [
         ],
     ],
 
-    'ai_model_server' => ['base_url' => env('AI_MODEL_SERVER_BASE_URL')],
+    'ai_model_server' => [
+        'base_url' => env('AI_MODEL_SERVER_BASE_URL'),
+        'fallback_base_urls' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('AI_MODEL_SERVER_FALLBACK_BASE_URLS', ''))
+        ))),
+    ],
 ];

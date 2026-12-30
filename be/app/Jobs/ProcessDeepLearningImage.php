@@ -24,10 +24,10 @@ use Illuminate\Support\Facades\Storage;
 /**
  * Fills the gaps between uploaded boundary frames by recursive interpolation.
  *
- * The worker is a FastAPI app behind an ngrok tunnel. A model
- * row supplies its own `POST /predict/{model_name}` URL; every route takes the
- * same multipart `file_t0`, `file_t2` and `time_scalar` body and streams a TIFF
- * back. A handled legacy failure may still be JSON with HTTP 200.
+ * The worker is a FastAPI app on a remote GPU. A model row supplies its own
+ * `POST /predict/{model_name}` URL; every route takes the same multipart
+ * `file_t0`, `file_t2` and `time_scalar` body and streams a TIFF back. A
+ * handled legacy failure may still be JSON with HTTP 200.
  *
  * Interpolation is always at t=0.5 and recursive: given frames 1 and 7, the
  * midpoint 4 is generated first, then 1-4 and 4-7 are filled the same way
@@ -556,29 +556,32 @@ class ProcessDeepLearningImage implements ShouldQueue
         $leftBytes = Storage::get($leftPath);
         $rightBytes = Storage::get($rightPath);
 
-        $response = app(WorkerRequest::class)
-            ->for($model, self::REQUEST_TIMEOUT_SECONDS)
-            ->retry(
-                3,
-                2000,
-                fn ($exception, $request) => $exception instanceof \Illuminate\Http\Client\ConnectionException
-                    || ($exception instanceof \Illuminate\Http\Client\RequestException
-                        && in_array($exception->response?->status(), [502, 503, 504], true)),
-                throw: false
-            )
-            ->attach(
-                'file_t0',
-                $leftBytes,
-                basename($leftPath),
-                ['Content-Type' => 'image/tiff']
-            )
-            ->attach(
-                'file_t2',
-                $rightBytes,
-                basename($rightPath),
-                ['Content-Type' => 'image/tiff']
-            )
-            ->post($model->predictionUrl(), ['time_scalar' => '0.5']);
+        $worker = app(WorkerRequest::class);
+        $response = $worker->sendWithFallback(
+            (string) $model->predictionUrl(),
+            fn (string $url) => $worker
+                ->for($model, self::REQUEST_TIMEOUT_SECONDS)
+                ->retry(
+                    3,
+                    2000,
+                    fn ($exception, $request) => $exception instanceof \Illuminate\Http\Client\RequestException
+                        && in_array($exception->response?->status(), [502, 503, 504], true),
+                    throw: false
+                )
+                ->attach(
+                    'file_t0',
+                    $leftBytes,
+                    basename($leftPath),
+                    ['Content-Type' => 'image/tiff']
+                )
+                ->attach(
+                    'file_t2',
+                    $rightBytes,
+                    basename($rightPath),
+                    ['Content-Type' => 'image/tiff']
+                )
+                ->post($url, ['time_scalar' => '0.5'])
+        );
 
         unset($leftBytes, $rightBytes);
 

@@ -45,6 +45,9 @@ class QueueBoard
     /** Used only before any run has been timed. */
     private const NO_HISTORY_FALLBACK = 5;
 
+    /** 949 frames in 707 s over the direct Ethernet path, 28 December 2026. */
+    private const DEFAULT_SECONDS_PER_FRAME = 0.75;
+
     /**
      * Average minutes a single run takes, floored at 1 and capped at 60.
      *
@@ -68,6 +71,56 @@ class QueueBoard
         }
 
         return max(1, min(60, (int) ceil($seconds / 60)));
+    }
+
+    /**
+     * Minutes until each waiting job finishes, keyed by record id.
+     *
+     * Counted in frames rather than jobs: one archive may hold 47 frames and
+     * the next 949, so an average job describes neither. The running job counts
+     * from the second place on, matching how both apps word it — "once it
+     * starts" for the next job, "from now" for the rest.
+     *
+     * @param  Collection<int, AnalysisRecord>|null  $active  running and waiting records, in queue order
+     * @return array<int, int>
+     */
+    public function completionMinutes(?Collection $active = null): array
+    {
+        $active ??= AnalysisRecord::whereIn('status', ['processing', 'pending'])
+            ->orderByRaw('COALESCE(queued_at, created_at) ASC')
+            ->orderBy('id')
+            ->get(['id', 'status', 'input_files_count', 'output_files_count', 'expected_output_files_count']);
+
+        $frames = static fn (AnalysisRecord $r): int => $r->expected_output_files_count
+            ?? max(1, (int) $r->input_files_count - 1);
+        $running = $active->where('status', 'processing')
+            ->sum(fn (AnalysisRecord $r) => max(0, $frames($r) - (int) $r->output_files_count));
+        $secondsPerFrame = $this->secondsPerFrame();
+
+        $minutes = [];
+        $waiting = 0;
+        foreach ($active->where('status', 'pending') as $record) {
+            $ahead = $minutes === [] ? 0 : $running;
+            $waiting += $frames($record);
+            $minutes[$record->id] = max(1, (int) ceil(($ahead + $waiting) * $secondsPerFrame / 60));
+        }
+
+        return $minutes;
+    }
+
+    /** Measured over recent runs, so a faster cable or GPU shows up by itself. */
+    private function secondsPerFrame(): float
+    {
+        $runs = AnalysisRecord::where('status', 'completed')
+            ->where('processing_time_seconds', '>', 0)
+            ->where('output_files_count', '>', 0)
+            ->latest('updated_at')
+            ->limit(self::SAMPLE_SIZE)
+            ->get(['processing_time_seconds', 'output_files_count']);
+
+        return $runs->isEmpty()
+            ? self::DEFAULT_SECONDS_PER_FRAME
+            : $runs->sum('processing_time_seconds') / $runs->sum('output_files_count');
     }
 
     /**
@@ -147,8 +200,9 @@ class QueueBoard
             $positions[$pendingRecord->id] = ++$place;
         }
 
-        $running = $this->rowsFor($records, 'processing', $positions, $perJob);
-        $waiting = $this->rowsFor($records, 'pending', $positions, $perJob);
+        $minutes = $this->completionMinutes($records);
+        $running = $this->rowsFor($records, 'processing', $positions, $minutes);
+        $waiting = $this->rowsFor($records, 'pending', $positions, $minutes);
 
         return [
             'running' => $running,
@@ -162,26 +216,28 @@ class QueueBoard
     /**
      * @param  Collection<int, AnalysisRecord>  $records
      * @param  array<int, int>  $positions
+     * @param  array<int, int>  $minutes
      * @return array<int, array<string, mixed>>
      */
     private function rowsFor(
         Collection $records,
         string $status,
         array $positions,
-        int $perJob
+        array $minutes
     ): array {
         return $records
             ->where('status', $status)
-            ->map(fn (AnalysisRecord $r) => $this->row($r, $positions, $perJob))
+            ->map(fn (AnalysisRecord $r) => $this->row($r, $positions, $minutes))
             ->values()
             ->all();
     }
 
     /**
      * @param  array<int, int>  $positions
+     * @param  array<int, int>  $minutes
      * @return array<string, mixed>
      */
-    private function row(AnalysisRecord $record, array $positions, int $perJob): array
+    private function row(AnalysisRecord $record, array $positions, array $minutes): array
     {
         $place = $positions[$record->id] ?? null;
         $clockStart = $record->status === 'processing'
@@ -218,7 +274,7 @@ class QueueBoard
             'elapsed_seconds' => $elapsed,
 
             'queue_position' => $place,
-            'estimated_wait_minutes' => $place === null ? null : $place * $perJob,
+            'estimated_wait_minutes' => $minutes[$record->id] ?? null,
 
             'created_at' => $record->created_at?->toIso8601String(),
         ];

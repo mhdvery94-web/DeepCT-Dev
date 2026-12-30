@@ -14,6 +14,8 @@
 .site-nav__login:hover { background: #ecfeff; color: #0f294d; }
 .menu-button { display: none; width: 38px; height: 38px; border: 1px solid rgba(255, 255, 255, .28); border-radius: 9px; background: transparent; padding: 8px; }
 .menu-button span:not(.sr-only) { display: block; height: 2px; margin: 3.5px 0; background: white; border-radius: 2px; }
+.bl-language-bar { position: sticky; top: var(--site-header-height); z-index: 49; background: white; border-bottom: 1px solid var(--line); }
+.bl-language-bar > .bl-container { display: flex; justify-content: flex-end; padding-block: 6px; }
 
 .bl-hero { min-height: calc(92dvh - var(--site-header-height)); display: flex; align-items: center; position: relative; overflow: hidden; color: white; background: radial-gradient(ellipse at 74% 38%, rgba(13, 148, 136, .32), transparent 60%), linear-gradient(130deg, #0b1f3a 12%, #0f294d 58%, #10495e 100%); }
 .bl-hero::before { content: ""; position: absolute; width: 520px; height: 520px; right: -200px; top: -240px; border: 1px solid rgba(255, 255, 255, .08); border-radius: 50%; }

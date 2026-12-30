@@ -448,13 +448,17 @@ class ModelController extends Controller
             // JSON here returns 422, so we upload two small generated frames.
             $sampleTif = $this->makeSampleTif();
 
-            $response = app(WorkerRequest::class)
-                ->for($model, 120)
-                ->attach('file_t0', $sampleTif, 'test_t0.tif', ['Content-Type' => 'image/tiff'])
-                ->attach('file_t2', $sampleTif, 'test_t2.tif', ['Content-Type' => 'image/tiff'])
-                ->post($model->predictionUrl(), [
-                    'time_scalar' => '0.5',
-                ]);
+            $worker = app(WorkerRequest::class);
+            $response = $worker->sendWithFallback(
+                (string) $model->predictionUrl(),
+                fn (string $url) => $worker
+                    ->for($model, 120)
+                    ->attach('file_t0', $sampleTif, 'test_t0.tif', ['Content-Type' => 'image/tiff'])
+                    ->attach('file_t2', $sampleTif, 'test_t2.tif', ['Content-Type' => 'image/tiff'])
+                    ->post($url, [
+                        'time_scalar' => '0.5',
+                    ])
+            );
 
             $responseTime = round((microtime(true) - $startTime) * 1000, 2);
 
