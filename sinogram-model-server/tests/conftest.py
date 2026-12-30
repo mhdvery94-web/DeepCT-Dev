@@ -42,6 +42,9 @@ def folder_model(tmp_path):
     folder.mkdir(parents=True)
     torch.manual_seed(0)
     model = build_model("nafnet", 8)
+    with torch.no_grad():  # bobot awalnya nol di ujung blok, sehingga koreksi model selalu nol
+        for p in model.parameters():
+            p.add_(0.02 * torch.randn_like(p))
     torch.save({"config": {"arch": "nafnet", "width": 8}, "ema_model": model.state_dict()}, folder / "best_ema.pt")
     return tmp_path / "models"
 

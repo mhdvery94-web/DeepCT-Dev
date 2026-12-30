@@ -1,8 +1,11 @@
 """Memulihkan baris proyeksi yang hilang pada satu sinogram.
 
-Langkahnya sama dengan evaluasi resmi (`evaluasi_val.py`): deteksi baris hilang,
-normalisasi, 6 kanal input, satu kali prediksi tanpa TTA, lalu baris yang terekam
-dikembalikan persis seperti aslinya.
+Untuk pemindaian 360°, langkahnya sama dengan evaluasi resmi (`evaluasi_val.py`):
+deteksi baris hilang, normalisasi, 6 kanal input, satu kali prediksi tanpa TTA, lalu
+baris yang terekam dikembalikan persis seperti aslinya.
+
+Pemindaian 180° disusun dulu menjadi 360° dengan cerminnya, karena model hanya dilatih
+dengan pola 360°.
 """
 import io
 import threading
@@ -13,13 +16,8 @@ import tifffile
 import torch
 
 from .model_sinonaf_ffc import build_model
-from .physics import (
-    build_physics_features,
-    denormalize_sinogram,
-    detect_missing_rows,
-    detect_scan_mode,
-    normalize_sinogram,
-)
+from .orientation import detect_scan, is_inverted
+from .physics import build_physics_features, denormalize_sinogram, detect_missing_rows, normalize_with_meta
 
 LEBAR = (64, 256)
 # Model dilatih pada tinggi 22-361 baris
@@ -87,6 +85,22 @@ def inspect(arr: np.ndarray) -> tuple[np.ndarray, dict]:
     }
 
 
+def normalize(arr: np.ndarray, valid: np.ndarray) -> tuple[np.ndarray, dict]:
+    """Seperti `normalize_sinogram`, tetapi polaritasnya dari `is_inverted`."""
+    terbalik = is_inverted(arr, valid)
+    obs = arr[valid].astype(np.float32)
+    obs = 65535.0 - obs if terbalik else obs
+    rendah, tinggi = float(obs.min()), float(obs.max())
+    meta = {
+        "inverted": terbalik,
+        "inv_ref": 65535.0 if terbalik else 0.0,
+        "v_min": rendah,
+        "span": max(tinggi - rendah, 4096.0),
+        "orig_dtype": "uint16",
+    }
+    return normalize_with_meta(arr, meta), meta
+
+
 class Restorer:
     def __init__(self, models_dir: Path, device: str = "auto", gpu_name: str = "4060", gpu_mem_mib: int = 3000):
         self.models_dir = Path(models_dir)
@@ -118,18 +132,24 @@ class Restorer:
         return self._model[nama]
 
     @torch.inference_mode()
-    def restore(self, nama: str, isi: bytes) -> tuple[bytes, dict]:
+    def restore(self, nama: str, isi: bytes, scan: str = "auto") -> tuple[bytes, dict]:
         arr = read_sinogram(isi)
         valid, info = inspect(arr)
-        norm, meta = normalize_sinogram(arr, valid)
-        mode = detect_scan_mode(norm, valid)
-        x = torch.from_numpy(build_physics_features(norm, valid, scan_mode=mode)).unsqueeze(0)
+        norm, meta = normalize(arr, valid)
+        scan = detect_scan(arr, valid) if scan == "auto" else scan
+        info |= {"scan": scan, "inverted": meta["inverted"]}
+        penuh, valid_penuh = norm, valid
+        if scan == "180":
+            penuh, valid_penuh = np.concatenate([norm, norm[:, ::-1]]), np.concatenate([valid, valid])
+        x = torch.from_numpy(build_physics_features(penuh, valid_penuh)).unsqueeze(0)
 
         with self._kunci:  # satu prediksi pada satu waktu supaya memori GPU terjaga
             model = self._muat(nama)
             with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda"):
-                y, _ = model(x.to(self.device), circular_h=mode == "360", hard_dc=True)
+                y, _ = model(x.to(self.device), circular_h=True, hard_dc=True)
             y = y[0, 0].float().cpu().numpy()
+        if scan == "180":  # kedua salinan memprediksi baris yang sama
+            y = (y[: len(arr)] + y[len(arr) :, ::-1]) / 2
 
         if not np.isfinite(y).all():
             raise RuntimeError("Model menghasilkan nilai yang tidak wajar.")

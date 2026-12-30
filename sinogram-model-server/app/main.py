@@ -2,6 +2,7 @@
 import json
 import os
 import secrets
+from typing import Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -46,14 +47,14 @@ def create_app(settings: Settings) -> FastAPI:
         return {"count": len(daftar), "models": daftar}
 
     @app.post("/predict/{nama}", dependencies=[Depends(wajib_token)])
-    async def predict(nama: str, file: UploadFile = File(...)):
+    async def predict(nama: str, file: UploadFile = File(...), scan: Literal["auto", "180", "360"] = "auto"):
         if nama not in pemulih.available():
             raise HTTPException(404, f"Model '{nama}' tidak ditemukan.")
         isi = await file.read(settings.max_upload_bytes + 1)
         if len(isi) > settings.max_upload_bytes:
             raise HTTPException(413, f"Ukuran file melebihi {settings.max_upload_bytes} byte.")
         try:
-            hasil, info = await run_in_threadpool(pemulih.restore, nama, isi)
+            hasil, info = await run_in_threadpool(pemulih.restore, nama, isi, scan)
         except SinogramRejected as e:
             raise HTTPException(422, {"code": e.code, "message": e.message}) from e
         return Response(hasil, media_type="image/tiff", headers={"X-Sinogram-Info": json.dumps(info)})

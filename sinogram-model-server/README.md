@@ -24,15 +24,25 @@ Semua alamat selain `/` memerlukan header `Authorization: Bearer <API_AUTH_TOKEN
 |---|---|
 | `GET /` | Status layanan dan perangkat yang dipakai |
 | `GET /models` | Daftar model beserta `task` |
-| `POST /predict/{nama}` | Kirim satu TIFF di field `file`, hasilnya TIFF 16-bit |
+| `POST /predict/{nama}?scan=auto` | Kirim satu TIFF di field `file`, hasilnya TIFF 16-bit |
 
 Header `X-Sinogram-Info` pada hasil berisi JSON:
 
 ```json
-{"missing_rows": 6, "total_rows": 61, "width": 256, "widest_gap_rows": 6, "widest_gap_percent": 9.8, "quality": "normal"}
+{"missing_rows": 6, "total_rows": 61, "width": 256, "widest_gap_rows": 6, "widest_gap_percent": 9.8, "quality": "normal", "scan": "360", "inverted": false}
 ```
 
 `quality` bernilai `warning` kalau celah terlebarnya di atas 15% tinggi gambar. Pada celah selebar itu hasilnya perlu diperiksa.
+
+### Jenis pemindaian
+
+`scan` berisi `auto` (bawaan), `180`, atau `360`. Model hanya dilatih dengan pola 360°, jadi pemindaian 180° disusun dulu menjadi 360° dengan cerminnya. Pada data lapangan Pak Roziq, cara ini menaikkan PSNR dari 31,0 menjadi 44,1 dB.
+
+`auto` hanya memilih 180° kalau buktinya jelas, supaya sinogram 360° tidak salah olah. Akibatnya banyak pemindaian 180° yang tetap dianggap 360°. **Kalau jenis pemindaiannya diketahui, kirim nilainya.** Jenis yang dipakai dilaporkan di `scan`. Website dan mobile belum mengirim pilihan ini.
+
+### Polaritas
+
+Gambar dengan objek terang dan udara gelap dibalik dulu, lalu hasilnya dikembalikan ke polaritas semula. `inverted` menunjukkan apakah itu terjadi. Gambar terbalik yang kolom udaranya sudah dipotong tidak bisa dikenali.
 
 ### Penolakan
 
@@ -53,7 +63,7 @@ Jawaban lain: `401` token salah, `404` model tidak ada, `413` file terlalu besar
 ## Tes
 
 ```bash
-.venv/Scripts/python.exe -m pytest -q tests/test_layanan.py
+.venv/Scripts/python.exe -m pytest -q tests/test_layanan.py tests/test_orientasi.py
 # Dengan bobot asli. Di CPU laptop bisa beberapa menit
 SINOGRAM_SAMPLE_DIR=E:/data-sinogram/contoh_uji .venv/Scripts/python.exe -m pytest -q tests/test_bobot_asli.py
 ```
@@ -74,3 +84,5 @@ GPU RTX 4060 dipakai bersama `tomography-ai.service`. Batas `GPU_MEM_MIB=3000` j
 ## Asal kode
 
 `app/physics.py` dan `app/model_sinonaf_ffc.py` adalah salinan persis dari kode training di `E:\data-sinogram\kaggle\kode`. Kalau kode training berubah, salin ulang keduanya supaya hasil di website sama dengan hasil evaluasi.
+
+Polaritas dan jenis pemindaian tidak memakai fungsi di `physics.py`, melainkan `app/orientation.py`, karena fungsi yang lama salah menebak pada data lapangan. Untuk data training keduanya memberi hasil yang sama.
