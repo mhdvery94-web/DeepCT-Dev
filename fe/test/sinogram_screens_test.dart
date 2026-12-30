@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fe/models/model_task.dart';
+import 'package:fe/models/pagination.dart';
 import 'package:fe/models/prediction.dart';
 import 'package:fe/models/prediction_frame.dart';
 import 'package:fe/screens/user/frame_gallery_screen.dart';
+import 'package:fe/screens/user/prediction_history_screen.dart';
 import 'package:fe/screens/user/upload_screen.dart';
 import 'package:fe/services/me_service.dart';
 import 'package:fe/services/prediction_service.dart';
@@ -31,6 +33,11 @@ class _FakeMeService extends MeService {
 
 class _FakePredictionService extends PredictionService {
   final List<String> asked = [];
+  final List<(int, ScanType?)> started = [];
+
+  @override
+  Future<void> start(int id, {ScanType? scanType}) async =>
+      started.add((id, scanType));
 
   static final Uint8List _png = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -48,7 +55,7 @@ class _FakePredictionService extends PredictionService {
       {
         'frame': 'a_restored.tif', 'source': 'a.tif', 'status': 'restored',
         'missing_rows': 40, 'total_rows': 180, 'widest_gap_rows': 40,
-        'widest_gap_percent': 22.2, 'quality': 'warning',
+        'widest_gap_percent': 22.2, 'quality': 'warning', 'scan': '180',
       },
       {
         'frame': null, 'source': 'z9.tif', 'status': 'rejected',
@@ -73,6 +80,22 @@ class _FakePredictionService extends PredictionService {
     asked.add(name);
     return _png;
   }
+}
+
+/// The history list with one sinogram upload nobody has started.
+class _FakeHistoryService extends _FakePredictionService {
+  @override
+  Future<PaginatedResult<Prediction>> list({
+    int page = 1,
+    int perPage = 15,
+    String? status,
+    String? search,
+  }) async => PaginatedResult(
+    items: [Prediction.fromJson({..._row, 'status': 'uploaded'})],
+    pagination: Pagination(
+      currentPage: 1, lastPage: 1, perPage: perPage, total: 1,
+    ),
+  );
 }
 
 const _row = {
@@ -119,6 +142,39 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('starting an uploaded sinogram asks for the scan type first', (
+    tester,
+  ) async {
+    final service = _FakeHistoryService();
+    await show(tester, PredictionHistoryScreen(service: service));
+
+    await tester.tap(find.byKey(const Key('prediction-start-5')));
+    await tester.pumpAndSettle(const Duration(milliseconds: 50));
+    expect(service.started, isEmpty);
+    expect(find.text('Jenis pemindaian'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('scan-180')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('scan-start')));
+    await tester.pumpAndSettle(const Duration(milliseconds: 50));
+
+    expect(service.started, [(5, ScanType.half)]);
+    await close(tester);
+  });
+
+  testWidgets('backing out of the scan type starts nothing', (tester) async {
+    final service = _FakeHistoryService();
+    await show(tester, PredictionHistoryScreen(service: service));
+
+    await tester.tap(find.byKey(const Key('prediction-start-5')));
+    await tester.pumpAndSettle(const Duration(milliseconds: 50));
+    await tester.tap(find.text('Batal'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 50));
+
+    expect(service.started, isEmpty);
+    await close(tester);
+  });
+
   testWidgets('a restored sinogram is shown beside its own input', (
     tester,
   ) async {
@@ -162,6 +218,7 @@ void main() {
 
     expect(find.textContaining('22,2%'), findsOneWidget);
     expect(find.textContaining('perlu diperiksa'), findsOneWidget);
+    expect(find.textContaining('pemindaian 180°'), findsOneWidget);
     expect(find.text('z9.tif'), findsOneWidget);
     expect(find.text('Celah 41% terlalu lebar.'), findsOneWidget);
     await close(tester);

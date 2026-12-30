@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/model_task.dart';
 import '../../models/pagination.dart';
 import '../../models/prediction.dart';
 import '../../services/api_client.dart';
@@ -16,6 +17,7 @@ import '../../widgets/app_dialog.dart';
 import '../../widgets/async_state_views.dart';
 import '../../widgets/pagination_bar.dart';
 import '../../widgets/scale_tap_button.dart';
+import '../../widgets/scan_type_picker.dart';
 import 'frame_gallery_screen.dart';
 
 /// The researcher's jobs: what is running, what finished, and what can still
@@ -353,8 +355,14 @@ class _PredictionHistoryScreenState extends State<PredictionHistoryScreen>
   /// the same record, or a double tap — and 410 once the files have expired.
   /// Both are worth showing verbatim: they say why nothing happened.
   Future<void> _start(Prediction prediction) async {
+    ScanType? scanType;
+    if (prediction.isSinogram) {
+      scanType = await askScanType(context);
+      if (scanType == null || !mounted) return;
+    }
+
     try {
-      await _service.start(prediction.id);
+      await _service.start(prediction.id, scanType: scanType);
       await _load(showSpinner: false);
     } on ApiException catch (e) {
       if (!mounted) return;

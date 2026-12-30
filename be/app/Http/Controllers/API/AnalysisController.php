@@ -16,6 +16,7 @@ use App\Services\ResultManifest;
 use App\Services\TiffPreview;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\Rule;
 use ZipArchive;
 use Exception;
 
@@ -258,6 +259,7 @@ class AnalysisController extends Controller
             'file_name' => $prediction->file_name,
             'user_id' => $prediction->user_id,
             'task' => $prediction->task,
+            'scan_type' => $prediction->scan_type,
             'status' => $prediction->status,
             'input_files_count' => $prediction->input_files_count,
             'output_files_count' => $prediction->output_files_count,
@@ -436,7 +438,10 @@ class AnalysisController extends Controller
      */
     public function rerun(Request $request, $id)
     {
-        $request->validate(['model_id' => 'required|exists:models,id']);
+        $request->validate([
+            'model_id' => 'required|exists:models,id',
+            'scan_type' => ['sometimes', Rule::in(AnalysisRecord::SCAN_TYPES)],
+        ]);
 
         $original = $this->findOwned($request, $id);
 
@@ -471,6 +476,7 @@ class AnalysisController extends Controller
                 'user_id' => $original->user_id,
                 'model_id' => $model->id,
                 'task' => $original->task,
+                'scan_type' => $request->input('scan_type', $original->scan_type),
                 'rerun_of_id' => $original->rerun_of_id ?? $original->id,
                 'file_name' => $original->file_name,
                 'input_folder' => "{$base}/input",
@@ -632,6 +638,8 @@ class AnalysisController extends Controller
      */
     public function start(Request $request, $id)
     {
+        $request->validate(['scan_type' => ['sometimes', Rule::in(AnalysisRecord::SCAN_TYPES)]]);
+
         // 404 rather than 403 for someone else's record: whether it exists is
         // not their business either.
         $prediction = $this->findOwned($request, $id);
@@ -652,7 +660,7 @@ class AnalysisController extends Controller
             ], 409);
         }
 
-        $prediction = app(\App\Services\ModelAdmission::class)->start($prediction);
+        $prediction = app(\App\Services\ModelAdmission::class)->start($prediction, $request->input('scan_type', 'auto'));
 
         ProcessDeepLearningImage::dispatch($prediction);
 

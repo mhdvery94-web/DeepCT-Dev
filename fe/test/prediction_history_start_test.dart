@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:fe/models/model_task.dart';
 import 'package:fe/models/pagination.dart';
 import 'package:fe/models/prediction.dart';
 import 'package:fe/screens/user/prediction_history_screen.dart';
@@ -35,7 +36,7 @@ class _FakePredictionService extends PredictionService {
   );
 
   @override
-  Future<void> start(int id) async {
+  Future<void> start(int id, {ScanType? scanType}) async {
     started.add(id);
     // What the server does: `uploaded` becomes `pending` and a job is queued.
     items = items

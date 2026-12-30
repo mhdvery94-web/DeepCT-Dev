@@ -111,10 +111,10 @@ class SinogramRestorationTest extends TestCase
     }
 
     /** Upload, start (the queue is `sync` here) and return the finished record. */
-    private function run_(array $files): AnalysisRecord
+    private function run_(array $files, array $options = []): AnalysisRecord
     {
         $id = $this->submit($this->sinogramModel, $files)->assertCreated()->json('data.id');
-        $this->apiAs($this->token)->postJson("/api/predictions/{$id}/start")->assertOk();
+        $this->apiAs($this->token)->postJson("/api/predictions/{$id}/start", $options)->assertOk();
 
         return AnalysisRecord::findOrFail($id);
     }
@@ -127,9 +127,19 @@ class SinogramRestorationTest extends TestCase
             'x-sinogram-info' => json_encode([
                 'missing_rows' => 3, 'total_rows' => 48, 'width' => 64,
                 'widest_gap_rows' => $gapRows, 'widest_gap_percent' => $gapPercent,
-                'quality' => $quality,
+                'quality' => $quality, 'scan' => '180',
             ]),
         ]);
+    }
+
+    /** The scan type each call asked the model server to use. */
+    private function scansSent(): array
+    {
+        return Http::recorded()->map(function (array $pair) {
+            parse_str((string) parse_url($pair[0]->url(), PHP_URL_QUERY), $query);
+
+            return $query['scan'] ?? null;
+        })->all();
     }
 
     private function rejected(string $code, string $message)
@@ -274,7 +284,7 @@ class SinogramRestorationTest extends TestCase
         $this->assertSame('completed', $record->status);
         $this->assertSame(2, $record->output_files_count);
         Http::assertSentCount(2);
-        Http::assertSent(fn (WorkerCall $call) => $call->url() === 'https://sinogram.example/predict/nafnet32-sinogram'
+        Http::assertSent(fn (WorkerCall $call) => str_starts_with($call->url(), 'https://sinogram.example/predict/nafnet32-sinogram')
             && $call->hasFile('file', null, 'a.tif') && ! $call->hasFile('file_t0'));
         Storage::assertExists($record->output_folder . '/a_restored.tif');
         Storage::assertExists($record->output_folder . '/b_restored.tif');
@@ -282,10 +292,44 @@ class SinogramRestorationTest extends TestCase
         $this->assertEquals([
             'frame' => 'a_restored.tif', 'source' => 'a.tif', 'status' => 'restored',
             'missing_rows' => 3, 'total_rows' => 48, 'widest_gap_rows' => 2,
-            'widest_gap_percent' => 4.2, 'quality' => 'normal',
+            'widest_gap_percent' => 4.2, 'quality' => 'normal', 'scan' => '180',
         ], $record->frame_provenance[0]);
         $this->assertSame(1, $this->sinogramModel->fresh()->total_predictions);
         $this->assertSame(0, $this->sinogramModel->fresh()->current_jobs_count);
+    }
+
+    public function test_the_scan_type_chosen_at_the_start_reaches_the_model(): void
+    {
+        Http::fake(['sinogram.example/*' => $this->restored()]);
+
+        $record = $this->run_(['a.tif' => $this->tif(64, 8, 1), 'b.tif' => $this->tif(64, 8, 2)], ['scan_type' => '180']);
+
+        $this->assertSame('completed', $record->status);
+        $this->assertSame(['180', '180'], $this->scansSent());
+        $this->apiAs($this->token)->getJson("/api/predictions/{$record->id}")
+            ->assertOk()->assertJsonPath('data.scan_type', '180');
+    }
+
+    public function test_an_app_that_does_not_ask_for_a_scan_type_leaves_it_to_the_model(): void
+    {
+        Http::fake(['sinogram.example/*' => $this->restored()]);
+
+        $record = $this->run_(['a.tif' => $this->tif()]);
+
+        $this->assertSame(['auto'], $this->scansSent());
+        $this->assertSame('auto', $record->scan_type);
+    }
+
+    public function test_an_unknown_scan_type_is_refused_before_anything_starts(): void
+    {
+        Http::fake();
+        $id = $this->submit($this->sinogramModel, ['a.tif' => $this->tif()])->json('data.id');
+
+        $this->apiAs($this->token)->postJson("/api/predictions/{$id}/start", ['scan_type' => '270'])
+            ->assertStatus(422)->assertJsonValidationErrors('scan_type');
+
+        $this->assertSame('uploaded', AnalysisRecord::findOrFail($id)->status);
+        Http::assertNothingSent();
     }
 
     public function test_one_refused_sinogram_does_not_cost_the_others(): void
@@ -354,9 +398,9 @@ class SinogramRestorationTest extends TestCase
         );
 
         $this->assertSame(implode("\n", [
-            'source,restored,status,missing_rows,total_rows,widest_gap_rows,widest_gap_percent,note',
-            'a.tif,a_restored.tif,restored,3,48,8,16.7,warning',
-            'lebar.tif,,rejected,,,,,"Celah 40%, terlalu lebar."',
+            'source,restored,status,missing_rows,total_rows,widest_gap_rows,widest_gap_percent,scan,note',
+            'a.tif,a_restored.tif,restored,3,48,8,16.7,180,warning',
+            'lebar.tif,,rejected,,,,,,"Celah 40%, terlalu lebar."',
             '',
         ]), $csv);
         $this->apiAs($this->token)->get("/api/predictions/{$record->id}/download/complete")->assertOk();
@@ -391,6 +435,22 @@ class SinogramRestorationTest extends TestCase
         $this->assertSame('sinogram_restoration', $rerun->task);
         $this->assertSame('completed', $rerun->status);
         $this->assertSame(1, $rerun->output_files_count);
+    }
+
+    public function test_a_repeated_run_keeps_the_scan_type_unless_another_is_chosen(): void
+    {
+        Http::fake(['sinogram.example/*' => $this->restored()]);
+        $record = $this->run_(['a.tif' => $this->tif()], ['scan_type' => '180']);
+
+        $rerun = fn (array $options) => $this->apiAs($this->token)->postJson(
+            "/api/predictions/{$record->id}/rerun",
+            ['model_id' => $this->sinogramModel->id] + $options
+        );
+        $rerun([])->assertCreated();
+        $rerun(['scan_type' => '360'])->assertCreated();
+        $rerun(['scan_type' => 'miring'])->assertStatus(422);
+
+        $this->assertSame(['180', '180', '360'], $this->scansSent());
     }
 
     public function test_the_administrator_test_sends_a_sinogram_with_missing_rows(): void

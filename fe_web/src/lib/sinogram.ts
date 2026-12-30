@@ -1,6 +1,20 @@
 /** What a model does with an upload. Mirrors `Model::TASKS` in the API. */
 export type ModelTask = "frame_interpolation" | "sinogram_restoration";
 
+/** How far the object was turned while recording. Mirrors `AnalysisRecord::SCAN_TYPES` in the API. */
+export const scanTypes = ["auto", "180", "360"] as const;
+export type ScanType = (typeof scanTypes)[number];
+
+const scanLabels: Record<ScanType, readonly [id: string, en: string]> = {
+  auto: ["Otomatis", "Automatic"],
+  "180": ["180° (setengah putaran)", "180° (half turn)"],
+  "360": ["360° (satu putaran penuh)", "360° (full turn)"],
+};
+
+export function scanLabel(type: ScanType, locale: string): string {
+  return scanLabels[type][locale === "id" ? 0 : 1];
+}
+
 export type SinogramDetail = {
   source: string;
   status: "restored" | "rejected";
@@ -9,6 +23,8 @@ export type SinogramDetail = {
   totalRows?: number;
   widestGapRows?: number;
   widestGapPercent?: number;
+  /** The scan type the model worked with, whether chosen or detected. */
+  scan?: "180" | "360";
   /** The gap is wide enough that the restored rows need checking. */
   warning: boolean;
   reasonCode?: string;
@@ -36,6 +52,7 @@ export function parseSinogramDetails(value: unknown): SinogramDetail[] {
       totalRows: count(row.total_rows),
       widestGapRows: count(row.widest_gap_rows),
       widestGapPercent: count(row.widest_gap_percent),
+      scan: row.scan === "180" || row.scan === "360" ? row.scan : undefined,
       warning: row.quality === "warning",
       reasonCode: text(row.reason_code),
       reason: text(row.reason),

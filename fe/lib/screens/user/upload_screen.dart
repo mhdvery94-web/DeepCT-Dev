@@ -24,6 +24,7 @@ import '../../widgets/async_state_views.dart';
 import '../../widgets/frame_stack_viewer.dart';
 import '../../widgets/model_status_strip.dart';
 import '../../widgets/scale_tap_button.dart';
+import '../../widgets/scan_type_picker.dart';
 import '../../widgets/scanning_laser_overlay.dart';
 
 /// Start a new CT prediction job: pick a model, pick a ZIP or numbered TIFFs,
@@ -83,6 +84,7 @@ class _UploadScreenState extends State<UploadScreen> {
   Prediction? _uploaded;
   List<PredictionFrame> _uploadedFrames = const [];
   bool _starting = false;
+  ScanType _scanType = ScanType.auto;
   double _progress = 0;
   double? _resumeBaseProgress;
   String? _uploadError;
@@ -407,7 +409,10 @@ class _UploadScreenState extends State<UploadScreen> {
     setState(() => _starting = true);
 
     try {
-      await _service.start(prediction.id);
+      await _service.start(
+        prediction.id,
+        scanType: prediction.isSinogram ? _scanType : null,
+      );
       if (!mounted) return;
 
       setState(() {
@@ -528,6 +533,7 @@ class _UploadScreenState extends State<UploadScreen> {
         _progress = 0;
         _pending = null;
         _uploaded = uploaded;
+        _scanType = ScanType.auto;
       });
       await source.close();
 
@@ -1088,6 +1094,15 @@ class _UploadScreenState extends State<UploadScreen> {
                     : tr('Pratinjau $count Frame', 'Preview $count Frames'),
               ),
             ),
+          if (prediction.isSinogram) ...[
+            const SizedBox(height: 12),
+            ScanTypePicker(
+              value: _scanType,
+              onChanged: _starting
+                  ? null
+                  : (type) => setState(() => _scanType = type),
+            ),
+          ],
           const SizedBox(height: 12),
           Row(
             children: [

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { unzipSync } from "fflate";
 import { preparePredictionArchive, validatePredictionFiles } from "../src/lib/prediction-files.ts";
-import { modelTask, parseSinogramDetails, sinogramReason } from "../src/lib/sinogram.ts";
+import { modelTask, parseSinogramDetails, scanLabel, scanTypes, sinogramReason } from "../src/lib/sinogram.ts";
 
 const SINOGRAM = "sinogram_restoration";
 const tiff = (name, data = [73, 73, 42, 0]) => new File([new Uint8Array(data)], name, { lastModified: 100 });
@@ -42,6 +42,21 @@ test("restored and refused sinograms are read from the run, and malformed rows a
   assert.equal(rows[0].widestGapPercent, 4.2);
   assert.equal(rows[0].warning, false);
   assert.deepEqual(parseSinogramDetails(undefined), []);
+});
+
+test("the scan type can be left to the model or chosen, and is named in the reader's language", () => {
+  assert.deepEqual([...scanTypes], ["auto", "180", "360"]);
+  assert.deepEqual(scanTypes.map((type) => scanLabel(type, "id")), ["Otomatis", "180° (setengah putaran)", "360° (satu putaran penuh)"]);
+  assert.deepEqual(scanTypes.map((type) => scanLabel(type, "en")), ["Automatic", "180° (half turn)", "360° (full turn)"]);
+});
+
+test("each result says which scan type was used, and runs made before that say nothing", () => {
+  const rows = parseSinogramDetails([
+    { frame: "a_restored.tif", source: "a.tif", status: "restored", scan: "180" },
+    { frame: "b_restored.tif", source: "b.tif", status: "restored" },
+    { frame: "c_restored.tif", source: "c.tif", status: "restored", scan: "miring" },
+  ]);
+  assert.deepEqual(rows.map((row) => row.scan), ["180", undefined, undefined]);
 });
 
 test("a wide gap is marked so the result is not read as certain", () => {

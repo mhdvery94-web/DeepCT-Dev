@@ -43,12 +43,13 @@ export function SinogramResults({ predictionId, details, filesAvailable }: { pre
       `The widest gap is ${percent(current.widestGapPercent)} of the sinogram height. Check the restored rows before using them.`,
     )}</p>}
     <div className="module-table-wrap"><table className="module-table"><thead><tr>
-      <th>{tr("Sinogram", "Sinogram")}</th><th>{tr("Baris hilang", "Missing rows")}</th><th>{tr("Celah terlebar", "Widest gap")}</th><th>{tr("Hasil", "Result")}</th>
+      <th>{tr("Sinogram", "Sinogram")}</th><th>{tr("Baris hilang", "Missing rows")}</th><th>{tr("Celah terlebar", "Widest gap")}</th><th>{tr("Pemindaian", "Scan")}</th><th>{tr("Hasil", "Result")}</th>
     </tr></thead><tbody>
       {details.slice(first, first + PAGE_SIZE).map((detail, offset) => <tr key={detail.source}>
         <td><button type="button" className="button button--secondary button--sm" aria-pressed={chosen === first + offset} onClick={() => setPicked(first + offset)}>{detail.source}</button></td>
         <td>{detail.missingRows === undefined ? "–" : `${detail.missingRows} / ${detail.totalRows}`}</td>
         <td>{detail.widestGapRows === undefined ? "–" : `${detail.widestGapRows} ${tr("baris", "rows")} (${percent(detail.widestGapPercent)})`}</td>
+        <td>{detail.scan ? `${detail.scan}°` : "–"}</td>
         <td><span className={"prediction-status prediction-status--" + (detail.status === "rejected" ? "failed" : detail.warning ? "pending" : "completed")}>
           {detail.status === "rejected" ? tr("Ditolak", "Refused") : detail.warning ? tr("Perlu diperiksa", "Check") : tr("Dipulihkan", "Restored")}
         </span>{detail.status === "rejected" && <p className="module-note">{sinogramReason(detail, locale)}</p>}</td>

@@ -70,7 +70,7 @@ class ResultManifest
     /** One row per uploaded sinogram, including the ones the model refused. */
     private function sinogramCsv(AnalysisRecord $record): string
     {
-        $columns = ['missing_rows', 'total_rows', 'widest_gap_rows', 'widest_gap_percent'];
+        $columns = ['missing_rows', 'total_rows', 'widest_gap_rows', 'widest_gap_percent', 'scan'];
         $rows = [['source', 'restored', 'status', ...$columns, 'note']];
 
         foreach ($record->frame_provenance ?? [] as $entry) {

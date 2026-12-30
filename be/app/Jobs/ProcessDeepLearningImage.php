@@ -265,12 +265,9 @@ class ProcessDeepLearningImage implements ShouldQueue
         $name = basename($path);
         $response = $this->sendToWorker(
             $model,
-            fn (PendingRequest $request) => $request->attach(
-                'file',
-                Storage::get($path),
-                $name,
-                ['Content-Type' => 'image/tiff']
-            ),
+            fn (PendingRequest $request) => $request
+                ->withQueryParameters(['scan' => $this->record->scan_type])
+                ->attach('file', Storage::get($path), $name, ['Content-Type' => 'image/tiff']),
             [],
             $name,
             function (Response $response) {
@@ -286,7 +283,7 @@ class ProcessDeepLearningImage implements ShouldQueue
         $info = json_decode(array_change_key_case($headers)['x-sinogram-info'][0] ?? '', true) ?: [];
 
         return [$response, array_intersect_key($info, array_flip([
-            'missing_rows', 'total_rows', 'widest_gap_rows', 'widest_gap_percent', 'quality',
+            'missing_rows', 'total_rows', 'widest_gap_rows', 'widest_gap_percent', 'quality', 'scan',
         ]))];
     }
 

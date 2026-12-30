@@ -563,10 +563,12 @@ class _SinogramNotes extends StatelessWidget {
               tr(
                 '${current.missingRows} dari ${current.totalRows} baris dipulihkan. '
                     'Celah terlebar ${current.widestGapRows} baris (${current.gapText(isId: true)} dari tinggi)'
-                    '${current.needsChecking ? ', jadi hasilnya perlu diperiksa sebelum dipakai.' : '.'}',
+                    '${current.needsChecking ? ', jadi hasilnya perlu diperiksa sebelum dipakai.' : '.'}'
+                    '${current.scan == null ? '' : ' Diolah sebagai pemindaian ${current.scan!.wireName}°.'}',
                 '${current.missingRows} of ${current.totalRows} rows restored. '
                     'Widest gap ${current.widestGapRows} rows (${current.gapText(isId: false)} of the height)'
-                    '${current.needsChecking ? ', so check the result before using it.' : '.'}',
+                    '${current.needsChecking ? ', so check the result before using it.' : '.'}'
+                    '${current.scan == null ? '' : ' Processed as a ${current.scan!.wireName}° scan.'}',
               ),
               style: small?.copyWith(color: AppColors.textPrimary),
             ),

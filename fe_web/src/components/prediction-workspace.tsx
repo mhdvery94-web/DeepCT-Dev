@@ -8,7 +8,7 @@ import { asRow, asRows, backend, BackendError, bytes, display, uploadArchive, ty
 import { useLocale } from "@/lib/i18n";
 import { preparePredictionArchive, validatePredictionFiles } from "@/lib/prediction-files";
 import { subscribeRealtime, useRealtimeState } from "@/lib/reverb-client";
-import { modelTask, parseSinogramDetails } from "@/lib/sinogram";
+import { modelTask, parseSinogramDetails, scanLabel, scanTypes, type ScanType } from "@/lib/sinogram";
 import { estimatePredictionRemainingSeconds, estimateRemainingSeconds, monotonicNowMs } from "@/lib/upload-estimate";
 
 const activeStatuses = ["pending", "processing"];
@@ -37,6 +37,7 @@ export function PredictionWorkspace() {
   const [files, setFiles] = useState<File[]>([]);
   const [selected, setSelected] = useState<Row>();
   const [selectedId, setSelectedId] = useState<Row["id"]>();
+  const [scanType, setScanType] = useState<ScanType>("auto");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -194,6 +195,7 @@ export function PredictionWorkspace() {
   useEffect(() => () => uploadController.current?.abort(), []);
 
   function open(row: Row) {
+    if (selection.current !== row.id) setScanType("auto");
     selection.current = row.id;
     setSelected(row); setSelectedId(row.id);
     void backend("/predictions/" + row.id).then((response) => {
@@ -275,10 +277,10 @@ export function PredictionWorkspace() {
         : reason instanceof Error ? reason.message : tr("Unggahan gagal.", "Upload failed."));
     } finally { setBusy(false); setUploading(false); uploadController.current = null; }
   }
-  async function start(row: Row) {
+  async function start(row: Row, options: { scan_type?: ScanType } = {}) {
     setBusy(true); setError(""); setNotice("");
     try {
-      const response = await backend("/predictions/" + row.id + "/start", "POST", {});
+      const response = await backend("/predictions/" + row.id + "/start", "POST", options);
       const updated = asRow((await backend("/predictions/" + row.id)).data);
       open({ ...row, ...updated }); setNotice(response.message ?? tr("Analisis dimasukkan ke antrean.", "Analysis added to the queue."));
     } catch (reason) { setError(reason instanceof Error ? reason.message : tr("Gagal memulai analisis.", "Unable to start analysis.")); }
@@ -343,7 +345,8 @@ export function PredictionWorkspace() {
       <div className="module-actions"><h2 id="prediction-review-title">{selected.status === "completed" ? tr("Hasil prediksi", "Prediction results") : selected.status === "uploaded" ? tr("Tinjau unggahan", "Review upload") : tr("Progres analisis", "Analysis progress")}</h2><button type="button" className="button button--secondary" disabled={busy} onClick={() => { selection.current = undefined; setSelected(undefined); setSelectedId(undefined); }}>{tr("Tutup pratinjau", "Close preview")}</button></div>
       <p>{display(selected.file_name || selected.job_id)} · {display(asRow(selected.model).name)} · {display(selected.input_files_count)} {selectedSinogram ? tr("sinogram", "sinograms") : tr("frame input", "input frames")}</p>
       <PredictionProgress prediction={selected} />
-      {selected.status === "uploaded" && <div className="module-actions"><button type="button" className="button button--primary" disabled={busy || !hasFiles(selected)} onClick={() => void start(selected)}>{busy ? tr("Memulai…", "Starting…") : tr("Mulai analisis", "Start analysis")}</button><p className="module-note">{tr("Unggahan tidak langsung diproses. Mulai setelah meninjau input.", "Uploading does not start processing. Start only after reviewing your input.")}</p></div>}
+      {selected.status === "uploaded" && selectedSinogram && <div className="module-form"><label><span>{tr("Jenis pemindaian", "Scan type")}</span><select value={scanType} disabled={busy} onChange={(event) => setScanType(event.target.value as ScanType)}>{scanTypes.map((type) => <option key={type} value={type}>{scanLabel(type, locale)}</option>)}</select></label><p className="module-note">{tr("Pilih 180° kalau objek hanya diputar setengah putaran. Deteksi otomatis sering tidak mengenalinya.", "Choose 180° if the object was only turned halfway. Automatic detection often misses this.")}</p></div>}
+      {selected.status === "uploaded" && <div className="module-actions"><button type="button" className="button button--primary" disabled={busy || !hasFiles(selected)} onClick={() => void start(selected, selectedSinogram ? { scan_type: scanType } : {})}>{busy ? tr("Memulai…", "Starting…") : tr("Mulai analisis", "Start analysis")}</button><p className="module-note">{tr("Unggahan tidak langsung diproses. Mulai setelah meninjau input.", "Uploading does not start processing. Start only after reviewing your input.")}</p></div>}
       {selected.status === "completed" && hasFiles(selected) && <ResultDownloads prediction={selected} />}
       {selectedSinogram && ["completed", "failed"].includes(String(selected.status)) && <SinogramResults key={"sinogram-" + selected.id + selected.status} predictionId={selected.id} details={parseSinogramDetails(selected.frame_provenance)} filesAvailable={hasFiles(selected)} />}
       {hasFiles(selected) && (selected.status === "uploaded" || (selected.status === "completed" && !selectedSinogram)) && <PredictionFrameViewer key={String(selected.id) + String(selected.status)} predictionId={selected.id} completed={selected.status === "completed"} noun={selectedSinogram ? "sinogram" : "frame"} />}
@@ -357,7 +360,7 @@ export function PredictionWorkspace() {
     <section aria-labelledby="prediction-history-title"><div className="module-toolbar"><h2 id="prediction-history-title">{tr("Riwayat prediksi", "Prediction history")}</h2><select aria-label={tr("Filter status prediksi", "Filter predictions by status")} value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="">{tr("Semua status", "All statuses")}</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><button type="button" className="button button--secondary" disabled={busy} onClick={() => { setError(""); void refresh(); }}>{tr("Segarkan", "Refresh predictions")}</button></div>
       {typeof result?.meta?.queue_message === "string" && <p className="module-note" role="status">{result.meta.queue_message}</p>}
       <div className="module-table-wrap"><table className="module-table"><thead><tr><th>{tr("Dataset / model", "Dataset / model")}</th><th>{tr("Status", "Status")}</th><th>{tr("File", "Files")}</th><th>{tr("Aksi", "Actions")}</th></tr></thead><tbody>
-        {asRows(result?.data).map((row) => <tr key={row.id}><td><strong>{display(row.file_name || row.job_id)}</strong><br />{display(asRow(row.model).name)}</td><td><span className={"prediction-status prediction-status--" + row.status}>{statusLabels[String(row.status)] ?? display(row.status)}</span>{row.status === "pending" && <p>{tr("Posisi antrean", "Queue position")}: {row.queue_position == null ? tr("menunggu slot", "waiting for a slot") : display(row.queue_position)}</p>}{row.status === "processing" && <p role="status">{tr("Analisis sedang berjalan…", "Analysis in progress…")}</p>}</td><td>{display(row.input_files_count)} {tr("input", "input")} / {Number(row.output_files_count) || 0} {tr("hasil", "result")}</td><td><div className="row-actions"><button type="button" disabled={busy} onClick={() => open(row)}>{row.status === "completed" ? tr("Lihat hasil", "View results") : tr("Pratinjau / progres", "Preview / progress")}</button>{row.status === "uploaded" && <button type="button" disabled={busy || !hasFiles(row)} onClick={() => void start(row)}>{tr("Mulai analisis", "Start analysis")}</button>}{row.status === "completed" && hasFiles(row) && <PredictionDownload path={"/api/backend/predictions/" + row.id + "/download/results"}>{tr("Unduh hasil", "Download results")}</PredictionDownload>}{!activeStatuses.includes(String(row.status)) && <button type="button" className="danger-action" disabled={busy} onClick={() => void remove(row)}>{tr("Hapus", "Delete")}</button>}</div></td></tr>)}
+        {asRows(result?.data).map((row) => <tr key={row.id}><td><strong>{display(row.file_name || row.job_id)}</strong><br />{display(asRow(row.model).name)}</td><td><span className={"prediction-status prediction-status--" + row.status}>{statusLabels[String(row.status)] ?? display(row.status)}</span>{row.status === "pending" && <p>{tr("Posisi antrean", "Queue position")}: {row.queue_position == null ? tr("menunggu slot", "waiting for a slot") : display(row.queue_position)}</p>}{row.status === "processing" && <p role="status">{tr("Analisis sedang berjalan…", "Analysis in progress…")}</p>}</td><td>{display(row.input_files_count)} {tr("input", "input")} / {Number(row.output_files_count) || 0} {tr("hasil", "result")}</td><td><div className="row-actions"><button type="button" disabled={busy} onClick={() => open(row)}>{row.status === "completed" ? tr("Lihat hasil", "View results") : tr("Pratinjau / progres", "Preview / progress")}</button>{row.status === "uploaded" && <button type="button" disabled={busy || !hasFiles(row)} onClick={() => modelTask(row) === "sinogram_restoration" ? open(row) : void start(row)}>{modelTask(row) === "sinogram_restoration" ? tr("Tinjau & mulai", "Review and start") : tr("Mulai analisis", "Start analysis")}</button>}{row.status === "completed" && hasFiles(row) && <PredictionDownload path={"/api/backend/predictions/" + row.id + "/download/results"}>{tr("Unduh hasil", "Download results")}</PredictionDownload>}{!activeStatuses.includes(String(row.status)) && <button type="button" className="danger-action" disabled={busy} onClick={() => void remove(row)}>{tr("Hapus", "Delete")}</button>}</div></td></tr>)}
         {!asRows(result?.data).length && <tr><td colSpan={4}>{loading ? tr("Memuat prediksi…", "Loading predictions…") : tr("Belum ada prediksi.", "No predictions found.")}</td></tr>}
       </tbody></table></div>
       {result?.pagination && <div className="module-pagination"><span>{result.pagination.total} {tr("prediksi · halaman", "predictions · page")} {result.pagination.current_page} / {result.pagination.last_page}</span><button type="button" className="button button--secondary" disabled={busy || page <= 1} onClick={() => setPage(page - 1)}>{tr("Sebelumnya", "Previous page")}</button><button type="button" className="button button--secondary" disabled={busy || page >= result.pagination.last_page} onClick={() => setPage(page + 1)}>{tr("Berikutnya", "Next page")}</button></div>}

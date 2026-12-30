@@ -335,6 +335,9 @@ class SinogramDetail {
   /// The gap is wide enough that the restored rows need checking.
   final bool needsChecking;
 
+  /// The scan type the model worked with, whether chosen or detected.
+  final ScanType? scan;
+
   final String? reasonCode;
   final String? reason;
 
@@ -346,6 +349,7 @@ class SinogramDetail {
     this.widestGapRows = 0,
     this.widestGapPercent = 0,
     this.needsChecking = false,
+    this.scan,
     this.reasonCode,
     this.reason,
   });
@@ -363,6 +367,7 @@ class SinogramDetail {
       widestGapRows: Prediction._toInt(json['widest_gap_rows']),
       widestGapPercent: percent is num ? percent.toDouble() : 0,
       needsChecking: json['quality'] == 'warning',
+      scan: ScanType.parse(json['scan']),
       reasonCode: json['reason_code']?.toString(),
       reason: json['reason']?.toString(),
     );

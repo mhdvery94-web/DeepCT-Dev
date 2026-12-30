@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 
 import '../config/api_config.dart';
+import '../models/model_task.dart';
 import '../models/pagination.dart';
 import '../models/prediction.dart';
 import '../models/prediction_frame.dart';
@@ -92,8 +93,12 @@ class PredictionService {
   ///
   /// Uploading no longer queues anything on its own: the frames land first so
   /// they can be looked at, and this is what commits them to a GPU slot.
-  Future<void> start(int id) async {
-    await _api.post('${ApiConfig.predictions}/$id/start');
+  /// [scanType] only means something for sinograms.
+  Future<void> start(int id, {ScanType? scanType}) async {
+    await _api.post(
+      '${ApiConfig.predictions}/$id/start',
+      data: scanType == null ? null : {'scan_type': scanType.wireName},
+    );
   }
 
   Future<void> delete(int id) async {

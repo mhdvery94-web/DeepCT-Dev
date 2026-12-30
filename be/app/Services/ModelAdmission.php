@@ -40,9 +40,9 @@ class ModelAdmission
         return $snapshot;
     }
 
-    public function start(AnalysisRecord $record): AnalysisRecord
+    public function start(AnalysisRecord $record, string $scanType = 'auto'): AnalysisRecord
     {
-        return DB::transaction(function () use ($record) {
+        return DB::transaction(function () use ($record, $scanType) {
             $model = Model::whereKey($record->model_id)->lockForUpdate()->firstOrFail();
             $this->available($model);
             $record = AnalysisRecord::whereKey($record->id)->lockForUpdate()->firstOrFail();
@@ -50,6 +50,7 @@ class ModelAdmission
             $this->assertSameTask($model, $record->task);
             $record->update([
                 'status' => 'pending',
+                'scan_type' => $scanType,
                 'queued_at' => now(),
                 'model_snapshot' => $this->snapshot($model),
             ]);

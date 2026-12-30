@@ -62,3 +62,30 @@ enum ModelTask {
             ],
   };
 }
+
+/// How far the object was turned while a sinogram was recorded.
+enum ScanType {
+  /// Let the model server work it out.
+  auto('auto'),
+  half('180'),
+  full('360');
+
+  const ScanType(this.wireName);
+
+  /// The value the API uses.
+  final String wireName;
+
+  /// Null for anything unknown, including runs made before this was recorded.
+  static ScanType? parse(Object? value) {
+    for (final type in values) {
+      if (type.wireName == value) return type;
+    }
+    return null;
+  }
+
+  String label({required bool isId}) => switch (this) {
+    auto => isId ? 'Otomatis' : 'Automatic',
+    half => isId ? '180° (setengah putaran)' : '180° (half turn)',
+    full => isId ? '360° (satu putaran penuh)' : '360° (full turn)',
+  };
+}

@@ -24,7 +24,7 @@ void main() {
     {
       'frame': 'gigi_restored.tif', 'source': 'gigi.tif', 'status': 'restored',
       'missing_rows': 3, 'total_rows': 48, 'widest_gap_rows': 2,
-      'widest_gap_percent': 4.2, 'quality': 'normal',
+      'widest_gap_percent': 4.2, 'quality': 'normal', 'scan': '180',
     },
     {
       'frame': 'mesin_restored.tif', 'source': 'mesin.tif', 'status': 'restored',
@@ -72,6 +72,19 @@ void main() {
     expect(wide.needsChecking, isTrue);
     expect(refused.isRestored, isFalse);
     expect(refused.reason, 'Celah terlalu lebar.');
+  });
+
+  test('each result says which scan type the model worked with', () {
+    final [known, older, refused] = Prediction.fromJson(run(details)).sinograms;
+
+    expect(known.scan, ScanType.half);
+    // Runs made before the platform recorded it say nothing.
+    expect(older.scan, isNull);
+    expect(refused.scan, isNull);
+  });
+
+  test('the scan types use the names the API knows', () {
+    expect(ScanType.values.map((t) => t.wireName), ['auto', '180', '360']);
   });
 
   test('sinogram details never appear as frame provenance, nor the reverse', () {

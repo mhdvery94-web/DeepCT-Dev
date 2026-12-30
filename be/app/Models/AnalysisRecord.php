@@ -15,10 +15,14 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class AnalysisRecord extends EloquentModel
 {
-    protected $attributes = ['task' => Model::TASK_FRAMES];
+    /** Turned 180° or 360° while recording a sinogram; `auto` lets the model server decide. */
+    public const SCAN_TYPES = ['auto', '180', '360'];
+
+    protected $attributes = ['task' => Model::TASK_FRAMES, 'scan_type' => 'auto'];
 
     protected $fillable = [
         'task',
+        'scan_type',
         'model_snapshot',
         'job_id',
         'user_id',
