@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { PredictionDownload } from "@/components/prediction-download";
 import { PredictionFrameViewer } from "@/components/prediction-frame-viewer";
+import { SinogramResults } from "@/components/sinogram-results";
 import { asRow, asRows, backend, BackendError, bytes, display, uploadArchive, type ApiResult, type Row } from "@/lib/client-api";
 import { useLocale } from "@/lib/i18n";
 import { preparePredictionArchive, validatePredictionFiles } from "@/lib/prediction-files";
 import { subscribeRealtime, useRealtimeState } from "@/lib/reverb-client";
+import { modelTask, parseSinogramDetails } from "@/lib/sinogram";
 import { estimatePredictionRemainingSeconds, estimateRemainingSeconds, monotonicNowMs } from "@/lib/upload-estimate";
 
 const activeStatuses = ["pending", "processing"];
@@ -31,6 +33,7 @@ export function PredictionWorkspace() {
   };
   const [result, setResult] = useState<ApiResult>();
   const [models, setModels] = useState<Row[]>([]);
+  const [modelId, setModelId] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [selected, setSelected] = useState<Row>();
   const [selectedId, setSelectedId] = useState<Row["id"]>();
@@ -55,6 +58,7 @@ export function PredictionWorkspace() {
   const [userId, setUserId] = useState<number>();
   const uploadController = useRef<AbortController | null>(null);
   const review = useRef<HTMLElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const selection = useRef<Row["id"] | undefined>(undefined);
   const refreshSequence = useRef(0);
   const realtimeState = useRealtimeState();
@@ -197,12 +201,17 @@ export function PredictionWorkspace() {
     }).catch((reason) => { if (selection.current === row.id) setError(reason instanceof Error ? reason.message : tr("Gagal memuat prediksi.", "Unable to load prediction.")); });
     window.requestAnimationFrame(() => review.current?.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" }));
   }
+  // The model decides what the upload means, and with it everything below.
+  const chosenModel = models.find((model) => String(model.id) === modelId);
+  const task = modelTask(chosenModel);
+  const sinogram = task === "sinogram_restoration";
+  const selectedSinogram = modelTask(selected) === "sinogram_restoration";
+
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    const modelId = Number(new FormData(form).get("model_id"));
     const controller = new AbortController();
-    try { validatePredictionFiles(files); } catch (reason) { setError((reason as Error).message); return; }
+    try { validatePredictionFiles(files, task); } catch (reason) { setError((reason as Error).message); return; }
     if (!modelId) { setError(tr("Pilih model yang tersedia terlebih dahulu.", "Choose an available model first.")); return; }
     const startedAt = monotonicNowMs();
     let clock: UploadClock = {
@@ -219,7 +228,7 @@ export function PredictionWorkspace() {
       setUploadPhaseKey("preparing");
       const archive = await preparePredictionArchive(files, (percent) => {
         setUploadProgress(percent);
-      }, controller.signal);
+      }, controller.signal, task);
       const transferStartedAt = monotonicNowMs();
       clock = {
         ...clock,
@@ -231,7 +240,7 @@ export function PredictionWorkspace() {
       setUploadTiming(clock);
       setUploadNowMs(transferStartedAt);
       setUploadPhaseKey("uploading"); setUploadProgress(0);
-      const response = await uploadArchive(archive, { purpose: "prediction", model_id: modelId }, (percent) => {
+      const response = await uploadArchive(archive, { purpose: "prediction", model_id: Number(modelId) }, (percent) => {
         const now = monotonicNowMs();
         let timingChanged = false;
         if (clock.phase === "uploading" && !clock.hasProgress && percent > 0) {
@@ -257,9 +266,9 @@ export function PredictionWorkspace() {
         }
         if (timingChanged) setUploadTiming(clock);
       }, controller.signal);
-      const row = { ...asRow(response.data), file_name: archive.name, model: models.find((model) => Number(model.id) === modelId) };
+      const row = { ...asRow(response.data), file_name: archive.name, model: chosenModel, task };
       setPage(1); setStatus(""); open(row); setFiles([]); form.reset();
-      setNotice(tr("Unggahan selesai. Tinjau frame input di bawah lalu pilih Mulai analisis.", "Upload complete. Review the input frames below, then select Start analysis."));
+      setNotice(tr("Unggahan selesai. Tinjau input di bawah lalu pilih Mulai analisis.", "Upload complete. Review the input below, then select Start analysis."));
     } catch (reason) {
       setError(controller.signal.aborted
         ? tr("Unggahan dijeda. Pilih berkas yang sama untuk melanjutkan.", "Upload paused. Select the same files and upload again to resume.")
@@ -290,19 +299,31 @@ export function PredictionWorkspace() {
     {error && <p className="form-message form-message--error" role="alert">{error}</p>}
     {notice && <p className="form-message form-message--success" role="status">{notice}</p>}
     <section className="module-panel">
-      <h2>{tr("Unggah frame CT", "Upload CT frames")}</h2>
-      <p>{tr("Pilih satu arsip ZIP (chunk 32 MiB mendukung resume) atau beberapa berkas .tif / .tiff bernomor sekaligus.", "Choose one ZIP archive (resumable 32 MiB chunks) or select multiple numbered .tif / .tiff frames at once.")}</p>
+      <h2>{!chosenModel ? tr("Unggah data", "Upload data") : sinogram ? tr("Unggah sinogram", "Upload sinograms") : tr("Unggah frame CT", "Upload CT frames")}</h2>
+      <p>{!chosenModel
+        ? tr("Pilih model dulu. Jenis file yang diminta mengikuti model yang dipilih.", "Choose a model first. The files asked for follow the model you choose.")
+        : sinogram
+          ? tr("Pilih satu atau beberapa sinogram .tif 16-bit selebar 64–256 piksel, atau satu arsip ZIP. Baris proyeksi yang hilang dideteksi otomatis, dan celah di atas 30% tinggi sinogram ditolak.", "Choose one or more 16-bit .tif sinograms 64–256 pixels wide, or one ZIP archive. Missing projection rows are detected automatically, and gaps above 30% of the sinogram height are refused.")
+          : tr("Pilih satu arsip ZIP (chunk 32 MiB mendukung resume) atau beberapa berkas .tif / .tiff bernomor sekaligus.", "Choose one ZIP archive (resumable 32 MiB chunks) or select multiple numbered .tif / .tiff frames at once.")}</p>
       <form className="module-form" onSubmit={upload}>
-        <label><span>{tr("Model tersedia", "Available model")}</span><select name="model_id" required defaultValue="" disabled={busy}><option value="" disabled>{tr("Pilih model", "Select a model")}</option>{models.map((model) => <option key={model.id} value={model.id} disabled={model.is_available === false}>{display(model.name)} · {display(model.version)} · {display(model.status)}</option>)}</select></label>
+        <label><span>{tr("Model tersedia", "Available model")}</span><select name="model_id" required value={modelId} disabled={busy} onChange={(event) => {
+          const next = event.target.value;
+          // Files picked for one kind of model may not suit the other.
+          if (modelTask(models.find((model) => String(model.id) === next)) !== task) { setFiles([]); if (fileInput.current) fileInput.current.value = ""; }
+          setModelId(next); setError("");
+        }}><option value="" disabled>{tr("Pilih model", "Select a model")}</option>{([["frame_interpolation", tr("Citra CT (sinar-X / neutron)", "CT images (X-ray / neutron)")], ["sinogram_restoration", tr("Sinogram Gamma CT", "Gamma CT sinograms")]] as const).map(([group, label]) => {
+          const members = models.filter((model) => modelTask(model) === group);
+          return members.length > 0 && <optgroup key={group} label={label}>{members.map((model) => <option key={model.id} value={model.id} disabled={model.is_available === false}>{display(model.name)} · {display(model.version)} · {display(model.status)}</option>)}</optgroup>;
+        })}</select></label>
         {modelError && <p role="alert" className="form-message form-message--error">{modelError}</p>}
         {!models.length && !modelError && <p className="module-note">{tr("Belum ada model yang tersedia. Hubungi administrator.", "No models are available yet. Contact your administrator or check availability again.")}</p>}
         {models.length > 0 && !models.some((m) => m.is_available !== false) && !modelError && <p role="alert" className="form-message form-message--error">{tr("Semua model terdaftar sedang offline. Tunggu atau hubungi administrator.", "All registered models are currently offline. Please wait or contact an administrator before uploading.")}</p>}
-        <label><span>{tr("Arsip ZIP atau frame TIFF", "ZIP archive or TIFF frames")}</span><input name="frames" type="file" multiple required disabled={busy} onChange={(event) => {
+        <label><span>{sinogram ? tr("Sinogram TIFF atau arsip ZIP", "Sinogram TIFFs or ZIP archive") : tr("Arsip ZIP atau frame TIFF", "ZIP archive or TIFF frames")}</span><input ref={fileInput} name="frames" type="file" multiple required disabled={busy || !chosenModel} onChange={(event) => {
           const picked = Array.from(event.target.files ?? []);
-          try { validatePredictionFiles(picked); setFiles(picked); setError(""); }
+          try { validatePredictionFiles(picked, task); setFiles(picked); setError(""); }
           catch (reason) { setFiles([]); setError((reason as Error).message); event.target.value = ""; }
         }} /></label>
-        {files.length > 0 && <p className="module-note" role="status">{files.length === 1 ? files[0].name : `${files.length} ${tr("frame TIFF dipilih", "TIFF frames selected")}`} · {bytes(files.reduce((sum, file) => sum + file.size, 0))}</p>}
+        {files.length > 0 && <p className="module-note" role="status">{files.length === 1 ? files[0].name : `${files.length} ${sinogram ? tr("sinogram dipilih", "sinograms selected") : tr("frame TIFF dipilih", "TIFF frames selected")}`} · {bytes(files.reduce((sum, file) => sum + file.size, 0))}</p>}
         {uploading && <div className="prediction-upload-progress" role="status">
           <span>{uploadPhaseLabel} · {uploadProgress}%</span>
           <progress aria-label={uploadPhaseLabel} value={uploadPhaseKey === "validating" ? undefined : uploadProgress} max={100} />
@@ -315,26 +336,27 @@ export function PredictionWorkspace() {
                 : ` · ${tr("Menghitung estimasi", "Calculating estimate")}`}
           </small>
         </div>}
-        <div className="module-actions"><button className="button button--primary" disabled={busy || !files.length || !models.some((m) => m.is_available !== false)}>{uploading ? uploadPhaseLabel + "…" : tr("Unggah & pratinjau", "Upload and preview")}</button><button type="button" className="button button--secondary" disabled={busy} onClick={() => void loadModels()}>{tr("Segarkan model", "Refresh models")}</button>{uploading && <button type="button" className="button button--secondary" onClick={() => uploadController.current?.abort()}>{tr("Jeda unggahan", "Pause upload")}</button>}</div>
+        <div className="module-actions"><button className="button button--primary" disabled={busy || !files.length || !chosenModel || chosenModel.is_available === false}>{uploading ? uploadPhaseLabel + "…" : tr("Unggah & pratinjau", "Upload and preview")}</button><button type="button" className="button button--secondary" disabled={busy} onClick={() => void loadModels()}>{tr("Segarkan model", "Refresh models")}</button>{uploading && <button type="button" className="button button--secondary" onClick={() => uploadController.current?.abort()}>{tr("Jeda unggahan", "Pause upload")}</button>}</div>
       </form>
     </section>
     {selected && <section ref={review} className="module-panel prediction-review" aria-labelledby="prediction-review-title">
-      <div className="module-actions"><h2 id="prediction-review-title">{selected.status === "completed" ? tr("Hasil prediksi", "Prediction results") : selected.status === "uploaded" ? tr("Tinjau frame unggahan", "Review uploaded frames") : tr("Progres analisis", "Analysis progress")}</h2><button type="button" className="button button--secondary" disabled={busy} onClick={() => { selection.current = undefined; setSelected(undefined); setSelectedId(undefined); }}>{tr("Tutup pratinjau", "Close preview")}</button></div>
-      <p>{display(selected.file_name || selected.job_id)} · {display(asRow(selected.model).name)} · {display(selected.input_files_count)} {tr("frame input", "input frames")}</p>
+      <div className="module-actions"><h2 id="prediction-review-title">{selected.status === "completed" ? tr("Hasil prediksi", "Prediction results") : selected.status === "uploaded" ? tr("Tinjau unggahan", "Review upload") : tr("Progres analisis", "Analysis progress")}</h2><button type="button" className="button button--secondary" disabled={busy} onClick={() => { selection.current = undefined; setSelected(undefined); setSelectedId(undefined); }}>{tr("Tutup pratinjau", "Close preview")}</button></div>
+      <p>{display(selected.file_name || selected.job_id)} · {display(asRow(selected.model).name)} · {display(selected.input_files_count)} {selectedSinogram ? tr("sinogram", "sinograms") : tr("frame input", "input frames")}</p>
       <PredictionProgress prediction={selected} />
       {selected.status === "uploaded" && <div className="module-actions"><button type="button" className="button button--primary" disabled={busy || !hasFiles(selected)} onClick={() => void start(selected)}>{busy ? tr("Memulai…", "Starting…") : tr("Mulai analisis", "Start analysis")}</button><p className="module-note">{tr("Unggahan tidak langsung diproses. Mulai setelah meninjau input.", "Uploading does not start processing. Start only after reviewing your input.")}</p></div>}
       {selected.status === "completed" && hasFiles(selected) && <ResultDownloads prediction={selected} />}
-      {hasFiles(selected) && ["uploaded", "completed"].includes(String(selected.status)) && <PredictionFrameViewer key={String(selected.id) + String(selected.status)} predictionId={selected.id} completed={selected.status === "completed"} />}
+      {selectedSinogram && ["completed", "failed"].includes(String(selected.status)) && <SinogramResults key={"sinogram-" + selected.id + selected.status} predictionId={selected.id} details={parseSinogramDetails(selected.frame_provenance)} filesAvailable={hasFiles(selected)} />}
+      {hasFiles(selected) && (selected.status === "uploaded" || (selected.status === "completed" && !selectedSinogram)) && <PredictionFrameViewer key={String(selected.id) + String(selected.status)} predictionId={selected.id} completed={selected.status === "completed"} noun={selectedSinogram ? "sinogram" : "frame"} />}
       {!hasFiles(selected) && <p className="module-note">{tr("Berkas input & hasil penuh sudah tidak tersedia. Thumbnail arsip ditampilkan di bawah.", "The full input and result files are no longer available. Retained evidence and history are shown below.")}</p>}
       {!hasFiles(selected) && Array.isArray(selected.evidence) && <div className="frame-gallery">{selected.evidence.map((name) => <figure key={String(name)}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img loading="lazy" alt={String(name)} src={"/api/backend/predictions/" + selected.id + "/evidence/" + encodeURIComponent(String(name))} /><figcaption>{String(name)}</figcaption>
       </figure>)}</div>}
-      {Boolean(selected.validation || selected.frame_provenance) && <PredictionMetadata key={String(selected.id)} validation={selected.validation} provenance={selected.frame_provenance} />}
+      {!selectedSinogram && Boolean(selected.validation || selected.frame_provenance) && <PredictionMetadata key={String(selected.id)} validation={selected.validation} provenance={selected.frame_provenance} />}
     </section>}
     <section aria-labelledby="prediction-history-title"><div className="module-toolbar"><h2 id="prediction-history-title">{tr("Riwayat prediksi", "Prediction history")}</h2><select aria-label={tr("Filter status prediksi", "Filter predictions by status")} value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="">{tr("Semua status", "All statuses")}</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><button type="button" className="button button--secondary" disabled={busy} onClick={() => { setError(""); void refresh(); }}>{tr("Segarkan", "Refresh predictions")}</button></div>
       {typeof result?.meta?.queue_message === "string" && <p className="module-note" role="status">{result.meta.queue_message}</p>}
-      <div className="module-table-wrap"><table className="module-table"><thead><tr><th>{tr("Dataset / model", "Dataset / model")}</th><th>{tr("Status", "Status")}</th><th>{tr("Frame", "Frames")}</th><th>{tr("Aksi", "Actions")}</th></tr></thead><tbody>
+      <div className="module-table-wrap"><table className="module-table"><thead><tr><th>{tr("Dataset / model", "Dataset / model")}</th><th>{tr("Status", "Status")}</th><th>{tr("File", "Files")}</th><th>{tr("Aksi", "Actions")}</th></tr></thead><tbody>
         {asRows(result?.data).map((row) => <tr key={row.id}><td><strong>{display(row.file_name || row.job_id)}</strong><br />{display(asRow(row.model).name)}</td><td><span className={"prediction-status prediction-status--" + row.status}>{statusLabels[String(row.status)] ?? display(row.status)}</span>{row.status === "pending" && <p>{tr("Posisi antrean", "Queue position")}: {row.queue_position == null ? tr("menunggu slot", "waiting for a slot") : display(row.queue_position)}</p>}{row.status === "processing" && <p role="status">{tr("Analisis sedang berjalan…", "Analysis in progress…")}</p>}</td><td>{display(row.input_files_count)} {tr("input", "input")} / {Number(row.output_files_count) || 0} {tr("hasil", "result")}</td><td><div className="row-actions"><button type="button" disabled={busy} onClick={() => open(row)}>{row.status === "completed" ? tr("Lihat hasil", "View results") : tr("Pratinjau / progres", "Preview / progress")}</button>{row.status === "uploaded" && <button type="button" disabled={busy || !hasFiles(row)} onClick={() => void start(row)}>{tr("Mulai analisis", "Start analysis")}</button>}{row.status === "completed" && hasFiles(row) && <PredictionDownload path={"/api/backend/predictions/" + row.id + "/download/results"}>{tr("Unduh hasil", "Download results")}</PredictionDownload>}{!activeStatuses.includes(String(row.status)) && <button type="button" className="danger-action" disabled={busy} onClick={() => void remove(row)}>{tr("Hapus", "Delete")}</button>}</div></td></tr>)}
         {!asRows(result?.data).length && <tr><td colSpan={4}>{loading ? tr("Memuat prediksi…", "Loading predictions…") : tr("Belum ada prediksi.", "No predictions found.")}</td></tr>}
       </tbody></table></div>
@@ -395,6 +417,8 @@ function PredictionProgress({ prediction }: { prediction: Row }) {
   const { locale, tr } = useLocale();
   const isId = locale === "id";
   const status = String(prediction.status);
+  const sinogram = modelTask(prediction) === "sinogram_restoration";
+  const [noun, nouns] = sinogram ? ["sinogram", "sinograms"] : ["frame", "frames"];
   const [nowMs, setNowMs] = useState(() => Date.now());
   const isLive = status === "pending" || status === "processing";
 
@@ -435,12 +459,12 @@ function PredictionProgress({ prediction }: { prediction: Row }) {
     {status === "pending" && typeof prediction.queue_stalled_message === "string" && <p className="module-note">{prediction.queue_stalled_message}</p>}
     {status === "processing" && (
       expected > 0
-        ? <><p>{tr(`Model sedang memproses frame Anda (${generated} / ${expected} selesai · ${pct}% · ${formatDurationClock(elapsedSec, isId)}${etaLabel}).`, `The model is processing your frames (${generated} / ${expected} generated · ${pct}% · ${formatDurationClock(elapsedSec, isId)}${etaLabel}).`)}</p><progress aria-label={tr("Analisis berjalan", "Analysis processing")} value={generated} max={expected} /></>
+        ? <><p>{tr(`Model sedang memproses ${noun} Anda (${generated} / ${expected} selesai · ${pct}% · ${formatDurationClock(elapsedSec, isId)}${etaLabel}).`, `The model is processing your ${nouns} (${generated} / ${expected} generated · ${pct}% · ${formatDurationClock(elapsedSec, isId)}${etaLabel}).`)}</p><progress aria-label={tr("Analisis berjalan", "Analysis processing")} value={generated} max={expected} /></>
         : generated > 0
-          ? <><p>{tr(`Model sedang memproses frame Anda (${generated} selesai · ${formatDurationClock(elapsedSec, isId)}).`, `The model is processing your frames (${generated} generated · ${formatDurationClock(elapsedSec, isId)}).`)}</p><progress aria-label={tr("Analisis berjalan", "Analysis processing")} /></>
-          : <><p>{tr(`Model sedang memproses frame Anda (${formatDurationClock(elapsedSec, isId)}).`, `The model is processing your frames (${formatDurationClock(elapsedSec, isId)}).`)}</p><progress aria-label={tr("Analisis berjalan", "Analysis processing")} /></>
+          ? <><p>{tr(`Model sedang memproses ${noun} Anda (${generated} selesai · ${formatDurationClock(elapsedSec, isId)}).`, `The model is processing your ${nouns} (${generated} generated · ${formatDurationClock(elapsedSec, isId)}).`)}</p><progress aria-label={tr("Analisis berjalan", "Analysis processing")} /></>
+          : <><p>{tr(`Model sedang memproses ${noun} Anda (${formatDurationClock(elapsedSec, isId)}).`, `The model is processing your ${nouns} (${formatDurationClock(elapsedSec, isId)}).`)}</p><progress aria-label={tr("Analisis berjalan", "Analysis processing")} /></>
     )}
-    {status === "completed" && <p className="form-message form-message--success">{tr("Analisis selesai", "Analysis completed")} · {display(prediction.output_files_count)} {tr("frame hasil", "result frames")}{prediction.processing_time ? " · " + prediction.processing_time : ""}. {tr("Pratinjau hasil tersedia di bawah.", "Your result preview is below.")}</p>}
+    {status === "completed" && <p className="form-message form-message--success">{tr("Analisis selesai", "Analysis completed")} · {display(prediction.output_files_count)} {sinogram ? tr("sinogram dipulihkan", "sinograms restored") : tr("frame hasil", "result frames")}{prediction.processing_time ? " · " + prediction.processing_time : ""}. {tr("Pratinjau hasil tersedia di bawah.", "Your result preview is below.")}</p>}
     {status === "failed" && <p className="form-message form-message--error" role="alert">{tr("Analisis gagal.", "Analysis failed.")} {display(prediction.error_message || tr("Hubungi administrator dengan ID pekerjaan ini.", "Contact your administrator with this job ID."))}</p>}
   </div>;
 }

@@ -12,6 +12,7 @@ import { Modal } from "@/components/modal";
 import { asRow, asRows, backend, bytes, display, type ApiResult, type Row } from "@/lib/client-api";
 import { useLocale } from "@/lib/i18n";
 import { subscribeRealtime, useRealtimeState } from "@/lib/reverb-client";
+import { modelTask } from "@/lib/sinogram";
 
 type Field = { name: string; labelKey: string; type?: string; required?: boolean; max?: number; options?: string[] };
 type Config = { path: string; columns: string[]; fields?: Field[]; updateMethod?: string; readOnly?: boolean; filters?: string[]; roleFilter?: boolean };
@@ -21,6 +22,7 @@ const descField: Field = { name: "description", labelKey: "col.summary", type: "
 const registryFields: Field[] = [
   nameField,
   { name: "version", labelKey: "col.version", required: true, max: 50 },
+  { name: "task", labelKey: "task", options: ["frame_interpolation", "sinogram_restoration"], required: true },
   { name: "endpoint_url", labelKey: "col.endpoint", type: "url", required: true, max: 500 },
   descField,
   { name: "auth_token", labelKey: "auth_token", type: "password", max: 500 },
@@ -44,13 +46,13 @@ const configs: Record<string, Config> = {
   },
   "Model management": {
     path: "/admin/models",
-    columns: ["name", "version", "status", "is_active"],
+    columns: ["name", "version", "task", "status", "is_active"],
     fields: registryFields,
     filters: ["online", "offline", "trouble"],
   },
   "Available models": {
     path: "/me/models",
-    columns: ["name", "version", "status", "last_health_check", "description"],
+    columns: ["name", "version", "task", "status", "last_health_check", "description"],
     readOnly: true,
   },
   "Access requests": {
@@ -147,8 +149,13 @@ export function DataModule({ title }: { title: string }) {
     if (key === "body") return isId ? "Isi Artikel" : "Full Article";
     if (key === "auth_token") return isId ? "Token Worker (opsional)" : "Worker Token (optional)";
     if (key === "verify_tls") return isId ? "Verifikasi TLS" : "Verify TLS";
+    if (key === "task") return isId ? "Jenis data" : "Data type";
     return fallbackLabel(key);
   };
+
+  const taskLabel = (value: unknown) => modelTask({ task: value }) === "sinogram_restoration"
+    ? (isId ? "Sinogram Gamma CT" : "Gamma CT sinograms")
+    : (isId ? "Citra CT (sinar-X / neutron)" : "CT images (X-ray / neutron)");
 
   const fieldLabel = (field: Field) => {
     if (field.labelKey.includes(".")) return t(field.labelKey);
@@ -468,6 +475,7 @@ export function DataModule({ title }: { title: string }) {
       if (row.has_video === true) parts.push("Video");
       return parts.length ? parts.join(" · ") : "—";
     }
+    if (key === "task") return taskLabel(row[key]);
     return display(row[key]);
   };
 
@@ -648,6 +656,7 @@ export function DataModule({ title }: { title: string }) {
                             v{display(row.version)}
                             {row.model_file ? ` · ${String(row.model_file)}` : row.slug ? ` · ${String(row.slug)}` : ""}
                           </div>
+                          <div className="cell-subtext">{taskLabel(row.task)}</div>
                         </td>
                         <td>
                           <span className={statusPillClass(row.status)}>{filterLabel(String(row.status ?? ""))}</span>
@@ -849,7 +858,7 @@ export function DataModule({ title }: { title: string }) {
                   <select name={field.name} defaultValue={String(editing?.[field.name] ?? field.options[0])}>
                     {field.options.map((option) => (
                       <option key={option} value={option}>
-                        {option === "admin" ? t("role.admin") : option === "user" ? t("role.user") : option}
+                        {field.name === "task" ? taskLabel(option) : option === "admin" ? t("role.admin") : option === "user" ? t("role.user") : option}
                       </option>
                     ))}
                   </select>
@@ -908,6 +917,7 @@ export function DataModule({ title }: { title: string }) {
               <dl className="record-details">
                 <div><dt>{t("col.status")}</dt><dd><span className={statusPillClass(detail.status)}>{filterLabel(String(detail.status ?? ""))}</span> · {detail.is_active === false ? t("common.inactive") : t("common.active")}</dd></div>
                 <div><dt>{t("col.version")}</dt><dd>{display(detail.version)}</dd></div>
+                <div><dt>{colLabel("task")}</dt><dd>{taskLabel(detail.task)}</dd></div>
                 <div><dt>{t("col.endpoint")}</dt><dd>{display(detail.endpoint_url ?? detail.full_endpoint_url ?? detail.base_url)}</dd></div>
                 {Boolean(detail.model_file) && <div><dt>{isId ? "Berkas" : "File"}</dt><dd>{display(detail.model_file)}</dd></div>}
                 <div><dt>{isId ? "Verifikasi TLS" : "Verify TLS"}</dt><dd>{detail.verify_tls === false ? (isId ? "Tidak" : "No") : (isId ? "Ya" : "Yes")}</dd></div>

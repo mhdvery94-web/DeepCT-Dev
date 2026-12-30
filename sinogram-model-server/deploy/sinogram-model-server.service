@@ -1,0 +1,18 @@
+# Contoh unit systemd tingkat pengguna untuk ASUS TUF. Belum dipasang.
+# Salin ke ~/.config/systemd/user/, lalu:
+#   systemctl --user daemon-reload && systemctl --user enable --now sinogram-model-server
+[Unit]
+Description=Layanan pemulihan sinogram (NAFNet, PyTorch)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/sinogram-model-server
+EnvironmentFile=%h/sinogram-model-server/.env
+ExecStart=%h/anaconda3/envs/sinogram-ai/bin/python -m app.main
+Restart=on-failure
+RestartSec=5
+UMask=0077
+MemoryMax=4G
+
+[Install]
+WantedBy=default.target

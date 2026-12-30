@@ -139,8 +139,8 @@ class _UserHomeScreenState extends State<UserHomeScreen> {
                 _GuideStep(
                   number: '1',
                   text: isId
-                      ? 'Siapkan arsip .zip atau kumpulan frame .tif bernomor proyeksi tomografi komputer (CT) tanpa batas ukuran.'
-                      : 'Prepare a .zip archive or numbered .tif CT projection frames with no file size limit.',
+                      ? 'Siapkan berkas sesuai modelnya: frame .tif bernomor untuk citra CT, atau sinogram .tif. Keduanya juga bisa dikirim sebagai arsip .zip.'
+                      : 'Prepare files for the model you will use: numbered .tif frames for CT images, or .tif sinograms. Either can also be sent as a .zip archive.',
                 ),
                 const SizedBox(height: 8),
                 _GuideStep(

@@ -30,6 +30,9 @@ class PredictionIntake
 
     private const MAX_INPUT_FRAMES = null;
 
+    /** Detector widths the sinogram models were trained and tested on. */
+    private const SINOGRAM_WIDTH = [64, 256];
+
     /**
      * @param  string  $absoluteZipPath  a complete ZIP already on local disk
      * @return AnalysisRecord the uploaded job awaiting START
@@ -71,7 +74,9 @@ class PredictionIntake
                 );
             }
 
-            $expectedOutput = $this->validateFrames($inputFolder);
+            $expectedOutput = $model->task === Model::TASK_SINOGRAM
+                ? $this->validateSinograms($inputFolder)
+                : $this->validateFrames($inputFolder);
         } catch (IntakeException $e) {
             Storage::deleteDirectory($inputFolder);
             throw $e;
@@ -84,6 +89,7 @@ class PredictionIntake
             'user_id' => $user->id,
             'job_id' => $jobId,
             'model_id' => $model->id,
+            'task' => $model->task,
             'file_name' => $originalFilename,
             'input_folder' => $inputFolder,
             'output_folder' => "predictions/{$user->id}/{$jobId}/output",
@@ -99,7 +105,9 @@ class PredictionIntake
             'user_id' => $user->id,
             'model_id' => $model->id,
             'activity_type' => 'prediction',
-            'description' => "Uploaded {$extracted} input frame(s)",
+            'description' => $record->isSinogram()
+                ? "Uploaded {$extracted} sinogram(s)"
+                : "Uploaded {$extracted} input frame(s)",
             'ip_address' => $ipAddress,
             'user_agent' => $userAgent,
             'metadata' => [
@@ -231,6 +239,48 @@ class PredictionIntake
         } finally {
             $zip->close();
         }
+    }
+
+    /**
+     * Each sinogram stands on its own, so neither a number nor a neighbour is
+     * needed. What the header can prove wrong is caught here; whether rows are
+     * missing at all, and how wide the gap is, only the worker can tell.
+     */
+    private function validateSinograms(string $folder): int
+    {
+        $files = Storage::files($folder);
+        $names = [];
+        [$min, $max] = self::SINOGRAM_WIDTH;
+
+        foreach ($files as $file) {
+            $name = basename($file);
+
+            try {
+                $header = app(TiffPreview::class)->header(Storage::get($file));
+            } catch (Exception) {
+                throw new IntakeException("{$name} is not a readable TIFF.", 422);
+            }
+
+            if ($header['bits'] !== 16 || $header['samples'] !== 1) {
+                throw new IntakeException("{$name} must be a 16-bit grayscale TIFF.", 422);
+            }
+
+            if ($header['width'] < $min || $header['width'] > $max) {
+                throw new IntakeException(
+                    "{$name} is {$header['width']} pixels wide. Sinograms must be {$min} to {$max} pixels wide.",
+                    422
+                );
+            }
+
+            // a.tif and a.tiff would both be restored to a_restored.tif.
+            $stem = strtolower(pathinfo($name, PATHINFO_FILENAME));
+            if (isset($names[$stem])) {
+                throw new IntakeException("The archive contains more than one sinogram named {$stem}.", 422);
+            }
+            $names[$stem] = true;
+        }
+
+        return count($files);
     }
 
     /**

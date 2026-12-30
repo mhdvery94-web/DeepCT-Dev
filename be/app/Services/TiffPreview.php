@@ -98,57 +98,11 @@ class TiffPreview
      */
     public function decode(string $tiff): array
     {
-        if (strlen($tiff) < 8) {
-            throw new RuntimeException('Not a TIFF: file is too short.');
-        }
+        ['tags' => $tags, 'little' => $little, 'width' => $width, 'height' => $height,
+            'bits' => $bits, 'samples' => $samples] = $this->header($tiff);
 
-        $byteOrder = substr($tiff, 0, 2);
-
-        $little = match ($byteOrder) {
-            'II' => true,
-            'MM' => false,
-            default => throw new RuntimeException('Not a TIFF: bad byte-order mark.'),
-        };
-
-        if ($this->u16($tiff, 2, $little) !== 42) {
-            throw new RuntimeException('Not a TIFF: bad magic number.');
-        }
-
-        $ifdOffset = $this->u32($tiff, 4, $little);
-        $entryCount = $this->u16($tiff, $ifdOffset, $little);
-
-        $tags = [];
-        for ($i = 0; $i < $entryCount; $i++) {
-            $entry = $ifdOffset + 2 + ($i * 12);
-
-            $tag = $this->u16($tiff, $entry, $little);
-            $type = $this->u16($tiff, $entry + 2, $little);
-            $count = $this->u32($tiff, $entry + 4, $little);
-
-            // Values of 4 bytes or fewer are stored inline in the entry.
-            $value = match ($type) {
-                3 => $count === 1
-                    ? $this->u16($tiff, $entry + 8, $little)
-                    : $this->u16($tiff, $this->u32($tiff, $entry + 8, $little), $little),
-                4 => $count === 1
-                    ? $this->u32($tiff, $entry + 8, $little)
-                    : $this->u32($tiff, $this->u32($tiff, $entry + 8, $little), $little),
-                default => $this->u32($tiff, $entry + 8, $little),
-            };
-
-            $tags[$tag] = ['value' => $value, 'type' => $type, 'count' => $count, 'entry' => $entry];
-        }
-
-        $width = $tags[256]['value'] ?? null;
-        $height = $tags[257]['value'] ?? null;
-        $bits = $tags[258]['value'] ?? 8;
         $compression = $tags[259]['value'] ?? 1;
-        $samples = $tags[277]['value'] ?? 1;
         $photometric = $tags[262]['value'] ?? 1;
-
-        if ($width === null || $height === null) {
-            throw new RuntimeException('TIFF is missing its dimensions.');
-        }
 
         if ($width * $height > self::MAX_PIXELS) {
             throw new RuntimeException('Frame is too large to preview.');
@@ -194,6 +148,73 @@ class TiffPreview
             'width' => $width,
             'height' => $height,
             'maxValue' => (1 << $bits) - 1,
+        ];
+    }
+
+    /**
+     * What the file says about itself, without touching a pixel.
+     *
+     * Works on compressed files too, which [decode] refuses.
+     *
+     * @return array{tags: array<int, array<string, int>>, little: bool, width: int, height: int, bits: int, samples: int}
+     */
+    public function header(string $tiff): array
+    {
+        if (strlen($tiff) < 8) {
+            throw new RuntimeException('Not a TIFF: file is too short.');
+        }
+
+        $byteOrder = substr($tiff, 0, 2);
+
+        $little = match ($byteOrder) {
+            'II' => true,
+            'MM' => false,
+            default => throw new RuntimeException('Not a TIFF: bad byte-order mark.'),
+        };
+
+        if ($this->u16($tiff, 2, $little) !== 42) {
+            throw new RuntimeException('Not a TIFF: bad magic number.');
+        }
+
+        $ifdOffset = $this->u32($tiff, 4, $little);
+        $entryCount = $this->u16($tiff, $ifdOffset, $little);
+
+        $tags = [];
+        for ($i = 0; $i < $entryCount; $i++) {
+            $entry = $ifdOffset + 2 + ($i * 12);
+
+            $tag = $this->u16($tiff, $entry, $little);
+            $type = $this->u16($tiff, $entry + 2, $little);
+            $count = $this->u32($tiff, $entry + 4, $little);
+
+            // Values of 4 bytes or fewer are stored inline in the entry.
+            $value = match ($type) {
+                3 => $count === 1
+                    ? $this->u16($tiff, $entry + 8, $little)
+                    : $this->u16($tiff, $this->u32($tiff, $entry + 8, $little), $little),
+                4 => $count === 1
+                    ? $this->u32($tiff, $entry + 8, $little)
+                    : $this->u32($tiff, $this->u32($tiff, $entry + 8, $little), $little),
+                default => $this->u32($tiff, $entry + 8, $little),
+            };
+
+            $tags[$tag] = ['value' => $value, 'type' => $type, 'count' => $count, 'entry' => $entry];
+        }
+
+        $width = $tags[256]['value'] ?? null;
+        $height = $tags[257]['value'] ?? null;
+
+        if ($width === null || $height === null) {
+            throw new RuntimeException('TIFF is missing its dimensions.');
+        }
+
+        return [
+            'tags' => $tags,
+            'little' => $little,
+            'width' => $width,
+            'height' => $height,
+            'bits' => $tags[258]['value'] ?? 8,
+            'samples' => $tags[277]['value'] ?? 1,
         ];
     }
 

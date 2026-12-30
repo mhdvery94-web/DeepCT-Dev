@@ -277,6 +277,10 @@ select { min-height: 38px; max-width: 100%; padding: 6px 10px; border: 1px solid
 .frame-stage { margin: 0; overflow: hidden; border-radius: 14px; border: 1px solid var(--line); background: #101820; }
 .frame-stage > img { display: block; width: 100%; max-height: clamp(240px, 50vh, 560px); object-fit: contain; margin-inline: auto; }
 .frame-stage figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 12px 16px; background: #f6f8f9; font-size: 12px; overflow-wrap: anywhere; }
+.sinogram-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px; margin-block: 14px; }
+.sinogram-pair .frame-stage > img { image-rendering: pixelated; }
+.sinogram-pair .frame-stage > p { padding: 24px 16px; background: white; }
+.sinogram-warning { color: #92400e; background: #fef3c7; }
 .frame-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-block: 16px; }
 .frame-controls label { flex: 1; min-width: min(100%, 200px); display: grid; gap: 6px; font-size: 12px; }
 .frame-controls input[type="range"] { width: 100%; height: 30px; padding: 0; accent-color: var(--brin-red); }

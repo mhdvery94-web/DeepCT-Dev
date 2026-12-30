@@ -1,0 +1,169 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:fe/models/model_task.dart';
+import 'package:fe/models/prediction.dart';
+import 'package:fe/models/prediction_frame.dart';
+import 'package:fe/screens/user/frame_gallery_screen.dart';
+import 'package:fe/screens/user/upload_screen.dart';
+import 'package:fe/services/me_service.dart';
+import 'package:fe/services/prediction_service.dart';
+import 'package:fe/services/upload_resume_store.dart';
+import 'package:fe/widgets/model_status_strip.dart';
+
+const _models = [
+  AvailableModel(
+    id: 1, name: 'STU-Net', version: 'v1', status: 'online', isAvailable: true,
+  ),
+  AvailableModel(
+    id: 2, name: 'NAFNet', version: 'v1', status: 'online', isAvailable: true,
+    task: ModelTask.sinogram,
+  ),
+];
+
+class _FakeMeService extends MeService {
+  @override
+  Future<List<AvailableModel>> models() async => _models;
+}
+
+class _FakePredictionService extends PredictionService {
+  final List<String> asked = [];
+
+  static final Uint8List _png = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  );
+
+  @override
+  Future<PendingUpload?> pendingUpload() async => null;
+
+  /// The list row the screen is opened from carries no per-file details; only
+  /// this call does.
+  @override
+  Future<Prediction> show(int id) async => Prediction.fromJson({
+    ..._row,
+    'frame_provenance': [
+      {
+        'frame': 'a_restored.tif', 'source': 'a.tif', 'status': 'restored',
+        'missing_rows': 40, 'total_rows': 180, 'widest_gap_rows': 40,
+        'widest_gap_percent': 22.2, 'quality': 'warning',
+      },
+      {
+        'frame': null, 'source': 'z9.tif', 'status': 'rejected',
+        'reason_code': 'gap_too_wide', 'reason': 'Celah 41% terlalu lebar.',
+      },
+    ],
+  });
+
+  @override
+  Future<List<PredictionFrame>> frames(int id) async => const [
+    PredictionFrame(name: 'a.tif', kind: 'input', size: 10),
+    PredictionFrame(name: 'z9.tif', kind: 'input', size: 10),
+    PredictionFrame(name: 'a_restored.tif', kind: 'output', size: 10),
+  ];
+
+  @override
+  Future<Uint8List> framePreview({
+    required int id,
+    required String name,
+    int size = 160,
+  }) async {
+    asked.add(name);
+    return _png;
+  }
+}
+
+const _row = {
+  'id': 5, 'job_id': 'job-5', 'status': 'completed',
+  'task': 'sinogram_restoration',
+  'input_files_count': 2, 'output_files_count': 1,
+};
+
+void main() {
+  Future<void> show(WidgetTester tester, Widget screen) async {
+    tester.view.physicalSize = const Size(1200, 4000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: screen)));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  Future<void> close(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  }
+
+  testWidgets('choosing the sinogram model changes what may be uploaded', (
+    tester,
+  ) async {
+    ModelStatusStrip.debugLoader = () async => _models;
+    addTearDown(() => ModelStatusStrip.debugLoader = null);
+
+    await show(tester, UploadScreen(
+      meService: _FakeMeService(),
+      service: _FakePredictionService(),
+    ));
+
+    expect(find.textContaining('dua frame bernomor'), findsOneWidget);
+    expect(find.textContaining('64–256 piksel'), findsNothing);
+
+    await tester.tap(find.text('NAFNet v1').last);
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.textContaining('dua frame bernomor'), findsNothing);
+    expect(find.textContaining('64–256 piksel'), findsOneWidget);
+    expect(find.textContaining('Pilih Sinogram'), findsWidgets);
+    await close(tester);
+  });
+
+  testWidgets('a restored sinogram is shown beside its own input', (
+    tester,
+  ) async {
+    final service = _FakePredictionService();
+    await show(tester, FrameGalleryScreen(
+      prediction: Prediction.fromJson(_row), service: service,
+    ));
+
+    expect(service.asked, containsAll(['a.tif', 'a_restored.tif']));
+    // Sinogram file names are long, so on a phone the two labels would run into
+    // each other; the names are in the caption below instead.
+    expect(find.text('Sebelum'), findsOneWidget);
+    expect(find.text('Sesudah'), findsOneWidget);
+    expect(find.textContaining('a.tif vs a_restored.tif'), findsOneWidget);
+    expect(find.textContaining(RegExp('frame', caseSensitive: false)),
+      findsNothing,
+   );
+    await close(tester);
+  });
+
+  testWidgets('a small sinogram is enlarged to fill the viewer', (
+    tester,
+  ) async {
+    await show(tester, FrameGalleryScreen(
+      prediction: Prediction.fromJson(_row), service: _FakePredictionService(),
+    ));
+
+    for (final image in find.byType(Image).evaluate()) {
+      expect(image.size!.height, greaterThan(300));
+    }
+    expect(find.byType(Image), findsNWidgets(2));
+    await close(tester);
+  });
+
+  testWidgets('wide gaps are flagged and refused files keep their reason', (
+    tester,
+  ) async {
+    await show(tester, FrameGalleryScreen(
+      prediction: Prediction.fromJson(_row), service: _FakePredictionService(),
+    ));
+
+    expect(find.textContaining('22,2%'), findsOneWidget);
+    expect(find.textContaining('perlu diperiksa'), findsOneWidget);
+    expect(find.text('z9.tif'), findsOneWidget);
+    expect(find.text('Celah 41% terlalu lebar.'), findsOneWidget);
+    await close(tester);
+  });
+}

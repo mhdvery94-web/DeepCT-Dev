@@ -83,7 +83,7 @@ class MeController extends Controller
             )
             ->orderBy('name')
             ->get([
-                'id', 'name', 'version', 'status', 'description', 'accuracy',
+                'id', 'name', 'version', 'task', 'status', 'description', 'accuracy',
                 'last_health_check', 'health_check_reason',
             ]);
 
@@ -93,6 +93,8 @@ class MeController extends Controller
                 'id' => $m->id,
                 'name' => $m->name,
                 'version' => $m->version,
+                // Decides what the client asks for and how it shows the result.
+                'task' => $m->task,
                 'status' => $m->status,
                 'description' => $m->description,
                 'accuracy' => $m->accuracy,

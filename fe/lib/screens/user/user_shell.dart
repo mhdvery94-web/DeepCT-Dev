@@ -166,8 +166,8 @@ class _UserShellState extends State<UserShell> {
                   icon: Icons.radar_rounded,
                   title: isId ? 'Prediksi Citra Baru' : 'New CT Prediction',
                   subtitle: isId
-                      ? 'Unggah arsip .zip atau frame .tif tomografi CT'
-                      : 'Upload .zip archive or CT .tif frames',
+                      ? 'Unggah citra CT atau sinogram (.tif / .zip)'
+                      : 'Upload CT images or sinograms (.tif / .zip)',
                   highlighted: true,
                   onTap: () {
                     Navigator.pop(sheetCtx);

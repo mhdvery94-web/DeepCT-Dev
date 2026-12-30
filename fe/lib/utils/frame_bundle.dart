@@ -16,8 +16,9 @@ import 'package:archive/archive.dart';
 /// backend where the gaps are; normalising it would destroy the one piece of
 /// information the whole interpolation depends on.
 Future<({Uint8List bytes, String filename})> bundleFrames(
-  List<({String name, Uint8List bytes})> files,
-) async {
+  List<({String name, Uint8List bytes})> files, {
+  String filename = 'frames.zip',
+}) async {
   if (files.isEmpty) {
     throw ArgumentError('bundleFrames needs at least one file');
   }
@@ -32,5 +33,5 @@ Future<({Uint8List bytes, String filename})> bundleFrames(
 
   final encoded = ZipEncoder().encode(archive, level: DeflateLevel.none);
 
-  return (bytes: Uint8List.fromList(encoded), filename: 'frames.zip');
+  return (bytes: Uint8List.fromList(encoded), filename: filename);
 }

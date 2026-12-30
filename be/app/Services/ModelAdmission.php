@@ -21,6 +21,12 @@ class ModelAdmission
             409, 'This version has pending or processing jobs.');
     }
 
+    /** A run made for one kind of input must never reach the other kind of model. */
+    private function assertSameTask(Model $model, string $task): void
+    {
+        abort_if($model->task !== $task, 422, 'The selected model does not process this type of data.');
+    }
+
     public function snapshot(Model $model): array
     {
         $snapshot = ['id' => $model->id, 'name' => mb_substr($model->name, 0, 120),
@@ -41,6 +47,7 @@ class ModelAdmission
             $this->available($model);
             $record = AnalysisRecord::whereKey($record->id)->lockForUpdate()->firstOrFail();
             abort_unless($record->status === 'uploaded', 409, 'This analysis has already been started.');
+            $this->assertSameTask($model, $record->task);
             $record->update([
                 'status' => 'pending',
                 'queued_at' => now(),
@@ -56,6 +63,7 @@ class ModelAdmission
         return DB::transaction(function () use ($model, $attributes) {
             $model = Model::whereKey($model->id)->lockForUpdate()->firstOrFail();
             $this->available($model);
+            $this->assertSameTask($model, $attributes['task'] ?? Model::TASK_FRAMES);
 
             return AnalysisRecord::create($attributes + [
                 'queued_at' => ($attributes['status'] ?? null) === 'pending' ? now() : null,

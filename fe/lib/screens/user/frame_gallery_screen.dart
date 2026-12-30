@@ -22,14 +22,21 @@ import '../../widgets/scale_tap_button.dart';
 class FrameGalleryScreen extends StatefulWidget {
   final Prediction prediction;
 
-  const FrameGalleryScreen({super.key, required this.prediction});
+  /// Replaced in tests only.
+  final PredictionService? service;
+
+  const FrameGalleryScreen({super.key, required this.prediction, this.service});
 
   @override
   State<FrameGalleryScreen> createState() => _FrameGalleryScreenState();
 }
 
 class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
-  final PredictionService _service = PredictionService();
+  late final PredictionService _service = widget.service ?? PredictionService();
+
+  /// The run being shown. Opened from a list row, which leaves out what
+  /// happened to each sinogram, so [_load] replaces it with the full record.
+  late Prediction _prediction = widget.prediction;
 
   static const int _thumbSize = 160;
   static const int _fastSize = 160;
@@ -59,9 +66,13 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
     });
 
     try {
-      final frames = await _service.frames(widget.prediction.id);
+      final id = widget.prediction.id;
+      if (widget.prediction.isSinogram) _prediction = await _service.show(id);
+      final frames = [...await _service.frames(id)];
 
       frames.sort((a, b) {
+        // A sinogram's name is a name, not a position in a sequence.
+        if (_prediction.isSinogram) return a.name.compareTo(b.name);
         final an = a.frameNumber;
         final bn = b.frameNumber;
         if (an == null || bn == null) return a.name.compareTo(b.name);
@@ -102,9 +113,14 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
   List<PredictionFrame> get _inputFrames =>
       _frames.where((f) => !f.isGenerated).toList();
 
-  /// Finds the nearest original scanned frame to compare against [target].
-  PredictionFrame? _nearestOriginal(PredictionFrame target) {
+  /// The upload to compare [target] against: a sinogram's own source file, or
+  /// for a generated frame the nearest one that came off the scanner.
+  PredictionFrame? _originalFor(PredictionFrame target) {
     final originals = _inputFrames;
+    if (_prediction.isSinogram) {
+      final source = _prediction.sourceOf(target.name);
+      return originals.where((f) => f.name == source).firstOrNull;
+    }
     if (originals.isEmpty) return null;
     final targetNum = target.frameNumber;
     if (targetNum == null) return originals.first;
@@ -230,7 +246,9 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
 
     if (_isLoading) {
       return LoadingView(
-        message: tr('Memuat frame citra CT…', 'Loading CT image frames…'),
+        message: _prediction.isSinogram
+            ? tr('Memuat sinogram…', 'Loading sinograms…')
+            : tr('Memuat frame citra CT…', 'Loading CT image frames…'),
       );
     }
 
@@ -240,10 +258,15 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
 
     if (_frames.isEmpty) {
       return EmptyView(
-        message: tr(
-          'Tidak ada frame tersimpan di disk untuk sesi ini',
-          'No frames stored on disk for this session',
-        ),
+        message: _prediction.isSinogram
+            ? tr(
+                'Tidak ada sinogram tersimpan di disk untuk sesi ini',
+                'No sinograms stored on disk for this session',
+              )
+            : tr(
+                'Tidak ada frame tersimpan di disk untuk sesi ini',
+                'No frames stored on disk for this session',
+              ),
       );
     }
 
@@ -257,8 +280,15 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
             children: [
               SlidingFilterPills(
                 labels: [
-                  tr('Bandingkan Asli / Hasil', 'Compare Original / Output'),
-                  tr('Galeri Frame', 'Frame Gallery'),
+                  _prediction.isSinogram
+                      ? tr('Sebelum / Sesudah', 'Before / After')
+                      : tr(
+                          'Bandingkan Asli / Hasil',
+                          'Compare Original / Output',
+                        ),
+                  _prediction.isSinogram
+                      ? tr('Galeri Sinogram', 'Sinogram Gallery')
+                      : tr('Galeri Frame', 'Frame Gallery'),
                 ],
                 selectedIndex: _viewMode,
                 onChanged: (idx) => setState(() => _viewMode = idx),
@@ -269,8 +299,8 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
                   Expanded(
                     child: Text(
                       '${widget.prediction.displayName} · '
-                      '${_frames.length - generatedCount} ${tr('asli', 'original')}, '
-                      '$generatedCount ${tr('hasil AI', 'AI generated')}',
+                      '${_frames.length - generatedCount} ${_prediction.isSinogram ? tr('diunggah', 'uploaded') : tr('asli', 'original')}, '
+                      '$generatedCount ${_prediction.isSinogram ? tr('dipulihkan', 'restored') : tr('hasil AI', 'AI generated')}',
                       style: Theme.of(context).textTheme.bodySmall,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -311,7 +341,12 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
     final targetFrame = hasPair
         ? generated[_selectedPairIndex.clamp(0, generated.length - 1)]
         : _frames.first;
-    final originalFrame = hasPair ? _nearestOriginal(targetFrame) : null;
+    final originalFrame = hasPair ? _originalFor(targetFrame) : null;
+    final isSinogram = _prediction.isSinogram;
+    final before = isSinogram
+        ? tr('Sebelum', 'Before')
+        : tr('Asli', 'Original');
+    final after = isSinogram ? tr('Sesudah', 'After') : tr('Hasil', 'Output');
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
@@ -331,13 +366,21 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
                     future: _preview(targetFrame.name, _activePreviewSize),
                   )
                 : null,
-            beforeLabel: originalFrame != null
-                ? '${tr('Asli', 'Original')} (${originalFrame.name})'
-                : tr('Asli', 'Original'),
-            afterLabel: '${tr('Hasil', 'Output')} (${targetFrame.name})',
+            beforeLabel: originalFrame != null && !isSinogram
+                ? '$before (${originalFrame.name})'
+                : before,
+            afterLabel: isSinogram ? after : '$after (${targetFrame.name})',
             singleModeBadge: tr('CITRA ASLI', 'ORIGINAL IMAGE'),
           ),
           const SizedBox(height: 14),
+
+          if (isSinogram) ...[
+            _SinogramNotes(
+              sinograms: _prediction.sinograms,
+              shown: targetFrame.name,
+            ),
+            const SizedBox(height: 14),
+          ],
 
           // Summary card
           Container(
@@ -385,12 +428,12 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
                 Text(
                   originalFrame != null
                       ? tr(
-                          'Perbandingan Frame ${originalFrame.name} vs ${targetFrame.name}',
-                          'Frame Comparison ${originalFrame.name} vs ${targetFrame.name}',
+                          'Perbandingan ${isSinogram ? 'Sinogram' : 'Frame'} ${originalFrame.name} vs ${targetFrame.name}',
+                          '${isSinogram ? 'Sinogram' : 'Frame'} Comparison ${originalFrame.name} vs ${targetFrame.name}',
                         )
                       : tr(
-                          'Pratinjau Frame ${targetFrame.name}',
-                          'Frame Preview ${targetFrame.name}',
+                          'Pratinjau ${isSinogram ? 'Sinogram' : 'Frame'} ${targetFrame.name}',
+                          '${isSinogram ? 'Sinogram' : 'Frame'} Preview ${targetFrame.name}',
                         ),
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
@@ -406,8 +449,8 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
                       Expanded(
                         child: Text(
                           tr(
-                            'Frame Hasil AI (${_selectedPairIndex + 1} / ${generated.length})',
-                            'AI Output Frame (${_selectedPairIndex + 1} / ${generated.length})',
+                            '${isSinogram ? 'Sinogram Dipulihkan' : 'Frame Hasil AI'} (${_selectedPairIndex + 1} / ${generated.length})',
+                            '${isSinogram ? 'Restored Sinogram' : 'AI Output Frame'} (${_selectedPairIndex + 1} / ${generated.length})',
                           ),
                           style: Theme.of(context).textTheme.labelMedium,
                         ),
@@ -487,6 +530,98 @@ class _FrameGalleryScreenState extends State<FrameGalleryScreen> {
   }
 }
 
+/// What the restoration did: the gap in the sinogram on screen, a warning when
+/// that gap is wide, and every file that was refused with the reason.
+class _SinogramNotes extends StatelessWidget {
+  final List<SinogramDetail> sinograms;
+
+  /// Name of the restored file being compared.
+  final String shown;
+
+  const _SinogramNotes({required this.sinograms, required this.shown});
+
+  @override
+  Widget build(BuildContext context) {
+    final isId = LocaleProvider.isIndonesian(context);
+    String tr(String id, String en) => isId ? id : en;
+    final small = Theme.of(context).textTheme.bodySmall;
+    final current = sinograms.where((s) => s.output == shown).firstOrNull;
+    final refused = sinograms.where((s) => !s.isRestored).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (current != null)
+          _panel(
+            color: current.needsChecking
+                ? AppColors.statusWarningLight
+                : AppColors.surfaceCard,
+            border: current.needsChecking
+                ? AppColors.statusWarning
+                : AppColors.borderSubtle,
+            child: Text(
+              tr(
+                '${current.missingRows} dari ${current.totalRows} baris dipulihkan. '
+                    'Celah terlebar ${current.widestGapRows} baris (${current.gapText(isId: true)} dari tinggi)'
+                    '${current.needsChecking ? ', jadi hasilnya perlu diperiksa sebelum dipakai.' : '.'}',
+                '${current.missingRows} of ${current.totalRows} rows restored. '
+                    'Widest gap ${current.widestGapRows} rows (${current.gapText(isId: false)} of the height)'
+                    '${current.needsChecking ? ', so check the result before using it.' : '.'}',
+              ),
+              style: small?.copyWith(color: AppColors.textPrimary),
+            ),
+          ),
+        if (current != null && refused.isNotEmpty) const SizedBox(height: 10),
+        if (refused.isNotEmpty)
+          _panel(
+            color: AppColors.statusErrorLight,
+            border: AppColors.statusError,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  tr(
+                    '${refused.length} sinogram ditolak',
+                    '${refused.length} sinograms refused',
+                  ),
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                for (final item in refused) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    item.source,
+                    style: small?.copyWith(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    item.reasonText(isId: isId),
+                    style: small?.copyWith(color: AppColors.textPrimary),
+                  ),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _panel({
+    required Color color,
+    required Color border,
+    required Widget child,
+  }) => Container(
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: color,
+      borderRadius: AppRadius.cardBorder,
+      border: Border.all(color: border),
+    ),
+    child: child,
+  );
+}
+
 class _AsyncFrameImage extends StatelessWidget {
   final Future<Uint8List> future;
 
@@ -514,11 +649,15 @@ class _AsyncFrameImage extends StatelessWidget {
             ),
           );
         }
-        return Image.memory(
-          snapshot.data!,
-          fit: BoxFit.contain,
-          filterQuality: FilterQuality.medium,
-          gaplessPlayback: true,
+        // A sinogram can be 64 pixels wide; without the expand it would be
+        // drawn at that size, smaller than the slider handle on top of it.
+        return SizedBox.expand(
+          child: Image.memory(
+            snapshot.data!,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: true,
+          ),
         );
       },
     );

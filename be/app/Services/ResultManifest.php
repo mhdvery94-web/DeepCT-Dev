@@ -30,6 +30,10 @@ class ResultManifest
         array $inputFiles,
         array $outputFiles
     ): string {
+        if ($record->isSinogram()) {
+            return $this->sinogramCsv($record);
+        }
+
         $provenance = [];
         foreach ($record->frame_provenance ?? [] as $entry) {
             if (isset($entry['frame'])) {
@@ -60,6 +64,30 @@ class ResultManifest
             ];
         }
 
+        return $this->render($rows);
+    }
+
+    /** One row per uploaded sinogram, including the ones the model refused. */
+    private function sinogramCsv(AnalysisRecord $record): string
+    {
+        $columns = ['missing_rows', 'total_rows', 'widest_gap_rows', 'widest_gap_percent'];
+        $rows = [['source', 'restored', 'status', ...$columns, 'note']];
+
+        foreach ($record->frame_provenance ?? [] as $entry) {
+            $rows[] = [
+                $entry['source'],
+                $entry['frame'] ?? '',
+                $entry['status'],
+                ...array_map(fn ($column) => $entry[$column] ?? '', $columns),
+                $entry['reason'] ?? $entry['quality'] ?? '',
+            ];
+        }
+
+        return $this->render($rows);
+    }
+
+    private function render(array $rows): string
+    {
         $csv = '';
         foreach ($rows as $row) {
             $csv .= implode(',', array_map($this->escape(...), $row)) . "\n";

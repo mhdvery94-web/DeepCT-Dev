@@ -1,3 +1,5 @@
+import 'model_task.dart';
+
 /// A deep learning model registered in the platform.
 ///
 /// Models are deployed remotely (FastAPI worker). Several rows may
@@ -49,6 +51,9 @@ class ModelInfo {
   /// and self-signed certificates.
   final bool verifyTls;
 
+  /// What this model reads: numbered CT frames, or whole sinograms.
+  final ModelTask task;
+
   const ModelInfo({
     this.managedModelId,
     required this.id,
@@ -76,6 +81,7 @@ class ModelInfo {
     this.createdAt,
     this.hasAuthToken = false,
     this.verifyTls = false,
+    this.task = ModelTask.frames,
   });
 
   static bool _toBool(dynamic v) => v == 1 || v == true || v == '1';
@@ -130,6 +136,7 @@ class ModelInfo {
       createdAt: _toDate(json['created_at']),
       hasAuthToken: _toBool(json['has_auth_token']),
       verifyTls: _toBool(json['verify_tls']),
+      task: ModelTask.parse(json['task']),
     );
   }
 

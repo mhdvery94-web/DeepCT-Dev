@@ -1,6 +1,7 @@
 import '../config/api_config.dart';
 import '../models/activity_log.dart';
 import '../models/me_stats.dart';
+import '../models/model_task.dart';
 import '../models/pagination.dart';
 import 'api_client.dart';
 
@@ -29,6 +30,9 @@ class AvailableModel {
   /// purpose.
   final String? healthCheckReason;
 
+  /// What this model reads: numbered CT frames, or whole sinograms.
+  final ModelTask task;
+
   const AvailableModel({
     required this.id,
     required this.name,
@@ -39,6 +43,7 @@ class AvailableModel {
     required this.isAvailable,
     this.lastHealthCheck,
     this.healthCheckReason,
+    this.task = ModelTask.frames,
   });
 
   factory AvailableModel.fromJson(Map<String, dynamic> json) {
@@ -59,6 +64,7 @@ class AvailableModel {
           ? null
           : DateTime.tryParse(json['last_health_check'].toString()),
       healthCheckReason: json['health_check_reason']?.toString(),
+      task: ModelTask.parse(json['task']),
     );
   }
 

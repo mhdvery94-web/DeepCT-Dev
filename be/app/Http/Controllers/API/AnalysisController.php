@@ -86,6 +86,7 @@ class AnalysisController extends Controller
                 // queued — and then quoted it a position in a line it was not
                 // standing in. Both now come from the record and the board.
                 'status' => $prediction->status,
+                'task' => $prediction->task,
                 'input_files_count' => $prediction->input_files_count,
                 'queue_position' => $this->getQueuePosition($prediction),
                 'estimated_wait_minutes' => $this->estimateWaitTime($prediction),
@@ -256,6 +257,7 @@ class AnalysisController extends Controller
             'job_id' => $prediction->job_id,
             'file_name' => $prediction->file_name,
             'user_id' => $prediction->user_id,
+            'task' => $prediction->task,
             'status' => $prediction->status,
             'input_files_count' => $prediction->input_files_count,
             'output_files_count' => $prediction->output_files_count,
@@ -468,11 +470,13 @@ class AnalysisController extends Controller
                 'job_id' => $jobId,
                 'user_id' => $original->user_id,
                 'model_id' => $model->id,
+                'task' => $original->task,
                 'rerun_of_id' => $original->rerun_of_id ?? $original->id,
                 'file_name' => $original->file_name,
                 'input_folder' => "{$base}/input",
                 'output_folder' => "{$base}/output",
                 'input_files_count' => $original->input_files_count,
+                'expected_output_files_count' => $original->expected_output_files_count,
                 'status' => 'pending',
                 'expires_at' => now()->addHours(24),
             ]);
@@ -659,7 +663,8 @@ class AnalysisController extends Controller
             'user_id' => $request->user()->id,
             'model_id' => $prediction->model_id,
             'activity_type' => 'prediction',
-            'description' => "Started analysis of {$prediction->input_files_count} frame(s)",
+            'description' => "Started analysis of {$prediction->input_files_count} "
+                . ($prediction->isSinogram() ? 'sinogram(s)' : 'frame(s)'),
             'ip_address' => $request->ip(),
             'user_agent' => $request->userAgent(),
         ]);

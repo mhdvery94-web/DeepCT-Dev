@@ -6,7 +6,19 @@ use Illuminate\Database\Eloquent\Model as EloquentModel;
 
 class Model extends EloquentModel
 {
+    /** Draws the CT frames missing between two uploaded ones (STU-Net). */
+    public const TASK_FRAMES = 'frame_interpolation';
+
+    /** Fills the projection rows missing from each sinogram (NAFNet). */
+    public const TASK_SINOGRAM = 'sinogram_restoration';
+
+    public const TASKS = [self::TASK_FRAMES, self::TASK_SINOGRAM];
+
+    /** Mirrors the column default, so a new instance has it before a reload. */
+    protected $attributes = ['task' => self::TASK_FRAMES];
+
     protected $fillable = [
+        'task',
         'managed_model_id',
         'weight_sha256',
         'availability_transition',

@@ -15,7 +15,10 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class AnalysisRecord extends EloquentModel
 {
+    protected $attributes = ['task' => Model::TASK_FRAMES];
+
     protected $fillable = [
+        'task',
         'model_snapshot',
         'job_id',
         'user_id',
@@ -116,6 +119,11 @@ class AnalysisRecord extends EloquentModel
     public function hasFiles(): bool
     {
         return $this->files_deleted_at === null;
+    }
+
+    public function isSinogram(): bool
+    {
+        return $this->task === Model::TASK_SINOGRAM;
     }
 
     /** Root directory holding both `input/` and `output/`. */

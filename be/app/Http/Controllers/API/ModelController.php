@@ -12,6 +12,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 
 class ModelController extends Controller
 {
@@ -75,6 +76,7 @@ class ModelController extends Controller
             'version' => 'required|string|max:50',
             // Older inference clients send this field; it is no longer stored.
             'kind' => 'sometimes|in:inference',
+            'task' => ['sometimes', Rule::in(Model::TASKS)],
             'endpoint_url' => 'required|url|max:500',
             'description' => 'nullable|string',
             'file_path' => 'nullable|string|max:255',
@@ -96,6 +98,7 @@ class ModelController extends Controller
             'name' => $request->name,
             'slug' => $this->uniqueSlug($request->name),
             'version' => $request->version,
+            'task' => $request->input('task', Model::TASK_FRAMES),
             ...$this->endpointFields($request->endpoint_url),
             'endpoint_url' => $request->endpoint_url,
             'auth_token' => $request->input('auth_token') ?: null,
@@ -231,6 +234,7 @@ class ModelController extends Controller
         $validator = Validator::make($request->all(), [
             'name' => 'sometimes|required|string|max:255',
             'version' => 'sometimes|required|string|max:50',
+            'task' => ['sometimes', Rule::in(Model::TASKS)],
             'endpoint_url' => 'sometimes|required|url|max:500',
             'description' => 'nullable|string',
             // Omitted leaves the stored secret alone; an empty string clears
@@ -251,6 +255,16 @@ class ModelController extends Controller
         abort_if($model->managed_model_id && array_diff(array_keys($request->all()), ['name', 'description']), 422, 'Managed identity is immutable; only display metadata may be edited.');
         if ($request->has('endpoint_url')) {
             app(\App\Services\ManagedEndpointGuard::class)->assertManualTarget($request->endpoint_url);
+        }
+
+        // Files already uploaded were checked against the current task.
+        if ($request->has('task') && $request->task !== $model->task) {
+            abort_if(
+                $model->analysisRecords()->whereIn('status', ['uploaded', 'pending', 'processing'])->exists(),
+                409,
+                'This model has uploads waiting or running. Finish or delete them before changing its task.'
+            );
+            $model->update(['task' => $request->task]);
         }
 
         $oldData = $model->only(['name', 'version', 'endpoint_url']);
@@ -445,19 +459,26 @@ class ModelController extends Controller
 
             // The worker exposes `POST /predict` as multipart/form-data with
             // two 16-bit TIFF frames plus the interpolation position. Sending
-            // JSON here returns 422, so we upload two small generated frames.
-            $sampleTif = $this->makeSampleTif();
+            // JSON here returns 422, so we upload two small generated frames —
+            // or, for a sinogram model, one sinogram with rows to fill.
+            $sinogram = $model->task === Model::TASK_SINOGRAM;
+            $sampleTif = $sinogram ? $this->makeSampleSinogram() : $this->makeSampleTif();
 
             $worker = app(WorkerRequest::class);
             $response = $worker->sendWithFallback(
                 (string) $model->predictionUrl(),
-                fn (string $url) => $worker
-                    ->for($model, 120)
-                    ->attach('file_t0', $sampleTif, 'test_t0.tif', ['Content-Type' => 'image/tiff'])
-                    ->attach('file_t2', $sampleTif, 'test_t2.tif', ['Content-Type' => 'image/tiff'])
-                    ->post($url, [
-                        'time_scalar' => '0.5',
-                    ])
+                fn (string $url) => $sinogram
+                    ? $worker
+                        ->for($model, 120)
+                        ->attach('file', $sampleTif, 'test_sinogram.tif', ['Content-Type' => 'image/tiff'])
+                        ->post($url)
+                    : $worker
+                        ->for($model, 120)
+                        ->attach('file_t0', $sampleTif, 'test_t0.tif', ['Content-Type' => 'image/tiff'])
+                        ->attach('file_t2', $sampleTif, 'test_t2.tif', ['Content-Type' => 'image/tiff'])
+                        ->post($url, [
+                            'time_scalar' => '0.5',
+                        ])
             );
 
             $responseTime = round((microtime(true) - $startTime) * 1000, 2);
@@ -578,6 +599,33 @@ class ModelController extends Controller
             }
         }
 
+        return $this->wrapTif($pixels, $size, $size);
+    }
+
+    /**
+     * One object circling the axis, with two projection rows blanked out.
+     *
+     * Small enough to answer quickly, and shaped like the real thing: the
+     * worker refuses a sinogram with nothing missing.
+     */
+    private function makeSampleSinogram(int $width = 64, int $height = 48): string
+    {
+        $pixels = '';
+        for ($y = 0; $y < $height; $y++) {
+            $centre = $width / 2 + $width / 6 * cos(2 * M_PI * $y / $height);
+            for ($x = 0; $x < $width; $x++) {
+                $value = $y === 20 || $y === 21
+                    ? 50000
+                    : 50000 - 30000 * exp(-(($x - $centre) ** 2) / 80);
+                $pixels .= pack('v', (int) round($value));
+            }
+        }
+
+        return $this->wrapTif($pixels, $width, $height);
+    }
+
+    private function wrapTif(string $pixels, int $width, int $height): string
+    {
         $entryCount = 8;
         $headerSize = 8;
         $pixelOffset = $headerSize;
@@ -589,8 +637,8 @@ class ModelController extends Controller
 
         // Each IFD entry: tag, type (3=SHORT, 4=LONG), count, value.
         $ifd = pack('v', $entryCount);
-        $ifd .= pack('vvVV', 256, 3, 1, $size);         // ImageWidth
-        $ifd .= pack('vvVV', 257, 3, 1, $size);         // ImageLength
+        $ifd .= pack('vvVV', 256, 3, 1, $width);        // ImageWidth
+        $ifd .= pack('vvVV', 257, 3, 1, $height);       // ImageLength
         $ifd .= pack('vvVV', 258, 3, 1, 16);            // BitsPerSample
         $ifd .= pack('vvVV', 259, 3, 1, 1);             // Compression = none
         $ifd .= pack('vvVV', 262, 3, 1, 1);             // BlackIsZero

@@ -7,12 +7,12 @@ import { filterPredictionFrames, frameKindLabel, framePreviewUrl, parsePredictio
 
 const THUMB_BATCH_SIZE = 8;
 
-export function PredictionFrameViewer({ predictionId, completed }: { predictionId: Row["id"]; completed: boolean }) {
+export function PredictionFrameViewer({ predictionId, completed, noun = "frame" }: { predictionId: Row["id"]; completed: boolean; noun?: "frame" | "sinogram" }) {
   // A new prediction/status starts a fresh sequence and aborts the previous request.
-  return <FrameSequence key={JSON.stringify([predictionId, completed])} predictionId={predictionId} completed={completed} />;
+  return <FrameSequence key={JSON.stringify([predictionId, completed])} predictionId={predictionId} completed={completed} noun={noun} />;
 }
 
-function FrameSequence({ predictionId, completed }: { predictionId: Row["id"]; completed: boolean }) {
+function FrameSequence({ predictionId, completed, noun }: { predictionId: Row["id"]; completed: boolean; noun: "frame" | "sinogram" }) {
   const { tr } = useLocale();
   const [frames, setFrames] = useState<PredictionFrame[]>([]);
   const [kind, setKind] = useState<FrameFilter>(completed ? "all" : "input");
@@ -118,7 +118,7 @@ function FrameSequence({ predictionId, completed }: { predictionId: Row["id"]; c
   return <section className="prediction-frame-viewer" aria-label={completed ? tr("Pratinjau hasil prediksi", "Prediction result preview") : tr("Pratinjau TIFF unggahan", "Uploaded TIFF preview")}>
     <div className="module-actions frame-tabs" role="group" aria-label={tr("Jenis frame", "Frame type")}>
       {completed && <button type="button" className="button button--secondary" aria-pressed={kind === "all"} onClick={() => selectKind("all")}>{tr("Semua frame", "All frames")} ({frames.length})</button>}
-      <button type="button" className="button button--secondary" aria-pressed={kind === "input"} onClick={() => selectKind("input")}>{tr("Frame input", "Input frames")} ({filterPredictionFrames(frames, "input").length})</button>
+      <button type="button" className="button button--secondary" aria-pressed={kind === "input"} onClick={() => selectKind("input")}>{noun === "sinogram" ? tr("Sinogram input", "Input sinograms") : tr("Frame input", "Input frames")} ({filterPredictionFrames(frames, "input").length})</button>
       {completed && <button type="button" className="button button--secondary" aria-pressed={kind === "output"} onClick={() => selectKind("output")}>{tr("Frame AI", "AI frames")} ({filterPredictionFrames(frames, "output").length})</button>}
       <button type="button" className="button button--secondary" aria-pressed={stageSize === 128} onClick={() => setStageSize(128)}>{tr("Cepat 128px", "Fast 128px")}</button>
       <button type="button" className="button button--secondary" aria-pressed={stageSize === 512} onClick={() => setStageSize(512)}>512px</button>
@@ -126,7 +126,7 @@ function FrameSequence({ predictionId, completed }: { predictionId: Row["id"]; c
       <button type="button" className="button button--secondary" aria-pressed={showThumbs} onClick={() => setShowThumbs((v) => !v)}>
         {showThumbs ? tr("Sembunyikan thumbnail", "Hide thumbnails") : tr("Tampilkan thumbnail", "Show thumbnails")}
       </button>
-      <span className="module-note" aria-live="polite">{visible.length} {tr("frame", "frames")}</span>
+      <span className="module-note" aria-live="polite">{visible.length} {tr(noun, noun + "s")}</span>
     </div>
     {loading && <p role="status">{tr("Menyiapkan pratinjau TIFF…", "Rendering your TIFF previews…")}</p>}
     {error && <div className="form-message form-message--error" role="alert"><p>{error}</p><button type="button" className="button button--secondary" onClick={retry}>{tr("Coba lagi", "Retry preview")}</button></div>}
@@ -158,11 +158,11 @@ function FrameSequence({ predictionId, completed }: { predictionId: Row["id"]; c
       </figure>
       {imageError === currentKey && <div className="form-message form-message--error" role="alert"><p>{tr("Frame ini tidak dapat ditampilkan. Coba frame lain atau muat ulang. TIFF asli tetap tersedia pada unduhan.", "This frame could not be rendered. Try another frame or retry the preview. The original TIFF remains in the download.")}</p><button type="button" className="button button--secondary" onClick={retry}>{tr("Coba lagi", "Retry preview")}</button></div>}
       <div className="frame-controls">
-        <button type="button" className="button button--secondary" disabled={position === 0} onClick={() => selectFrame(position - 1)}>{tr("Frame sebelumnya", "Previous frame")}</button>
+        <button type="button" className="button button--secondary" disabled={position === 0} onClick={() => selectFrame(position - 1)}>{noun === "sinogram" ? tr("Sebelumnya", "Previous") : tr("Frame sebelumnya", "Previous frame")}</button>
         <button type="button" className="button button--secondary" disabled={visible.length < 2} onClick={() => setPlaying(!playing)}>{playing ? tr("Jeda", "Pause preview") : tr("Putar", "Play preview")}</button>
-        <button type="button" className="button button--secondary" disabled={position >= visible.length - 1} onClick={() => selectFrame(position + 1)}>{tr("Frame berikutnya", "Next frame")}</button>
+        <button type="button" className="button button--secondary" disabled={position >= visible.length - 1} onClick={() => selectFrame(position + 1)}>{noun === "sinogram" ? tr("Berikutnya", "Next") : tr("Frame berikutnya", "Next frame")}</button>
         <label>
-          <span>{tr(`Frame ${displayPos + 1} dari ${visible.length}`, `Frame ${displayPos + 1} of ${visible.length}`)}</span>
+          <span>{tr(`${noun === "sinogram" ? "Sinogram" : "Frame"} ${displayPos + 1} dari ${visible.length}`, `${noun === "sinogram" ? "Sinogram" : "Frame"} ${displayPos + 1} of ${visible.length}`)}</span>
           <input
             aria-label={tr("Pilih frame", "Choose frame")}
             type="range"

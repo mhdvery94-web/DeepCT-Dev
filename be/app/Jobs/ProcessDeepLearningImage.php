@@ -7,6 +7,7 @@ use App\Models\Model;
 use App\Models\UserActivity;
 use App\Services\FrameMetrics;
 use App\Services\Notifier;
+use App\Services\SinogramRejectedException;
 use App\Services\WorkerRequest;
 use Exception;
 use Throwable;
@@ -14,6 +15,8 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\SerializesModels;
@@ -32,6 +35,10 @@ use Illuminate\Support\Facades\Storage;
  * Interpolation is always at t=0.5 and recursive: given frames 1 and 7, the
  * midpoint 4 is generated first, then 1-4 and 4-7 are filled the same way
  * using the frame just produced. There is no manual time_scalar input.
+ *
+ * A sinogram run (see `Model::TASK_SINOGRAM`) shares the queue, the slot and
+ * the lifecycle, but not the pairing: each file is sent alone as `file`, and
+ * the worker returns it with its missing projection rows filled.
  */
 class ProcessDeepLearningImage implements ShouldQueue
 {
@@ -119,6 +126,12 @@ class ProcessDeepLearningImage implements ShouldQueue
         \App\Services\RealtimeBroadcaster::emit(new \App\Events\QueueBoardUpdated(['trigger' => 'processing', 'prediction_id' => $this->record->id]));
 
         try {
+            if ($this->record->isSinogram()) {
+                $this->restoreSinograms($model, $startTime);
+
+                return;
+            }
+
             $frames = $this->readInputFrames();
 
             if (count($frames) < 2) {
@@ -159,50 +172,15 @@ class ProcessDeepLearningImage implements ShouldQueue
             $validation = $this->validateOnHeldOutFrame($model, $frames);
 
 
-            $elapsed = (int) round(microtime(true) - $startTime);
-
-            $this->record->update([
-                'status' => 'completed',
-                'output_files_count' => count($generated),
-                'interpolated_frames' => array_values(
-                    array_map(fn($p) => basename($p), $generated)
-                ),
-                'frame_provenance' => array_values($provenance),
-                'validation' => $validation,
-                'processing_time_seconds' => $elapsed,
-                'processing_time' => $elapsed . 's',
-                'expires_at' => now()->addHours(24),
-                'error_message' => null,
-            ]);
-
-            $model->increment('total_predictions');
-
-            UserActivity::create([
-                'user_id' => $this->record->user_id,
-                'model_id' => $model->id,
-                'activity_type' => 'prediction_completed',
-                'description' => 'Generated ' . count($generated) .
-                    " frame(s) for job {$this->record->job_id}",
-                'metadata' => [
-                    'job_id' => $this->record->job_id,
-                    'input_files' => count($frames),
-                    'output_files' => count($generated),
-                    'seconds' => $elapsed,
-                ],
-            ]);
-
-            // A job runs for minutes and nobody watches the screen that long.
-            // Notifier swallows its own failures, so a successful prediction is
-            // never marked failed because a notification row would not write.
-            Notifier::predictionCompleted($this->record, count($generated));
-            \App\Services\RealtimeBroadcaster::emit(new \App\Events\PredictionProgressUpdated($this->record));
-            \App\Services\RealtimeBroadcaster::emit(new \App\Events\QueueBoardUpdated(['trigger' => 'completed', 'prediction_id' => $this->record->id]));
-
-            // The thumbnails that outlive retention, queued rather than
-            // rendered here: six frames is ten to fifteen seconds of a single
-            // core on a Raspberry Pi, spent after the work the researcher
-            // asked for was already done and while the next job waits.
-            CaptureResultEvidence::dispatch($this->record);
+            $this->complete(
+                $model,
+                $startTime,
+                array_values($generated),
+                array_values($provenance),
+                $validation,
+                count($frames),
+                'Generated ' . count($generated) . " frame(s) for job {$this->record->job_id}"
+            );
         } catch (Exception $e) {
             $this->requeueOrFail($e);
         } finally {
@@ -221,6 +199,152 @@ class ProcessDeepLearningImage implements ShouldQueue
             // or elevated RSS between jobs.
             gc_collect_cycles();
         }
+    }
+
+    /**
+     * Restore every uploaded sinogram, one request each.
+     *
+     * A sinogram the model refuses — nothing missing, or a gap too wide to be
+     * trusted — is recorded with its reason and the rest carry on: one bad
+     * file out of fifty must not cost the other forty-nine. A worker that is
+     * absent or broken still ends the run, because that says nothing about
+     * the file it happened on.
+     */
+    private function restoreSinograms(Model $model, float $startTime): void
+    {
+        $inputs = Storage::files($this->record->input_folder);
+        sort($inputs, SORT_NATURAL);
+        Storage::makeDirectory($this->record->output_folder);
+
+        $restored = [];
+        $details = [];
+
+        foreach ($inputs as $path) {
+            $source = basename($path);
+
+            try {
+                [$body, $info] = $this->requestRestoration($model, $path);
+            } catch (SinogramRejectedException $e) {
+                $details[] = ['frame' => null, 'source' => $source, 'status' => 'rejected',
+                    'reason_code' => $e->reasonCode, 'reason' => $e->getMessage()];
+
+                continue;
+            }
+
+            $name = pathinfo($source, PATHINFO_FILENAME) . '_restored.tif';
+            Storage::put("{$this->record->output_folder}/{$name}", $body);
+            $restored[] = $name;
+            $details[] = ['frame' => $name, 'source' => $source, 'status' => 'restored'] + $info;
+            $this->persistProgressIfDue(count($restored));
+        }
+
+        if ($restored === []) {
+            $this->record->update(['frame_provenance' => $details]);
+
+            throw new Exception(
+                "No sinogram could be restored. {$details[0]['source']}: {$details[0]['reason']}"
+            );
+        }
+
+        $this->complete(
+            $model,
+            $startTime,
+            $restored,
+            $details,
+            null,
+            count($inputs),
+            'Restored ' . count($restored) . ' of ' . count($inputs) . " sinogram(s) for job {$this->record->job_id}"
+        );
+    }
+
+    /**
+     * @return array{0: string, 1: array<string, mixed>} the TIFF, and what the worker measured
+     */
+    private function requestRestoration(Model $model, string $path): array
+    {
+        $name = basename($path);
+        $response = $this->sendToWorker(
+            $model,
+            fn (PendingRequest $request) => $request->attach(
+                'file',
+                Storage::get($path),
+                $name,
+                ['Content-Type' => 'image/tiff']
+            ),
+            [],
+            $name,
+            function (Response $response) {
+                $detail = $response->json('detail');
+                if ($response->status() === 422 && isset($detail['code'], $detail['message'])) {
+                    throw new SinogramRejectedException($detail['code'], $detail['message']);
+                }
+            },
+            $headers
+        );
+
+        // Header names keep the case the server sent them in.
+        $info = json_decode(array_change_key_case($headers)['x-sinogram-info'][0] ?? '', true) ?: [];
+
+        return [$response, array_intersect_key($info, array_flip([
+            'missing_rows', 'total_rows', 'widest_gap_rows', 'widest_gap_percent', 'quality',
+        ]))];
+    }
+
+    /**
+     * Everything a finished run does, whichever kind of model produced it.
+     *
+     * @param  array<int, string>  $outputs  generated files, in order
+     */
+    private function complete(
+        Model $model,
+        float $startTime,
+        array $outputs,
+        array $provenance,
+        ?array $validation,
+        int $inputCount,
+        string $description
+    ): void {
+        $elapsed = (int) round(microtime(true) - $startTime);
+
+        $this->record->update([
+            'status' => 'completed',
+            'output_files_count' => count($outputs),
+            'interpolated_frames' => array_map(fn($p) => basename($p), $outputs),
+            'frame_provenance' => $provenance,
+            'validation' => $validation,
+            'processing_time_seconds' => $elapsed,
+            'processing_time' => $elapsed . 's',
+            'expires_at' => now()->addHours(24),
+            'error_message' => null,
+        ]);
+
+        $model->increment('total_predictions');
+
+        UserActivity::create([
+            'user_id' => $this->record->user_id,
+            'model_id' => $model->id,
+            'activity_type' => 'prediction_completed',
+            'description' => $description,
+            'metadata' => [
+                'job_id' => $this->record->job_id,
+                'input_files' => $inputCount,
+                'output_files' => count($outputs),
+                'seconds' => $elapsed,
+            ],
+        ]);
+
+        // A job runs for minutes and nobody watches the screen that long.
+        // Notifier swallows its own failures, so a successful prediction is
+        // never marked failed because a notification row would not write.
+        Notifier::predictionCompleted($this->record, count($outputs));
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\PredictionProgressUpdated($this->record));
+        \App\Services\RealtimeBroadcaster::emit(new \App\Events\QueueBoardUpdated(['trigger' => 'completed', 'prediction_id' => $this->record->id]));
+
+        // The thumbnails that outlive retention, queued rather than
+        // rendered here: six frames is ten to fifteen seconds of a single
+        // core on a Raspberry Pi, spent after the work the researcher
+        // asked for was already done and while the next job waits.
+        CaptureResultEvidence::dispatch($this->record);
     }
 
     /**
@@ -556,18 +680,9 @@ class ProcessDeepLearningImage implements ShouldQueue
         $leftBytes = Storage::get($leftPath);
         $rightBytes = Storage::get($rightPath);
 
-        $worker = app(WorkerRequest::class);
-        $response = $worker->sendWithFallback(
-            (string) $model->predictionUrl(),
-            fn (string $url) => $worker
-                ->for($model, self::REQUEST_TIMEOUT_SECONDS)
-                ->retry(
-                    3,
-                    2000,
-                    fn ($exception, $request) => $exception instanceof \Illuminate\Http\Client\RequestException
-                        && in_array($exception->response?->status(), [502, 503, 504], true),
-                    throw: false
-                )
+        return $this->sendToWorker(
+            $model,
+            fn (PendingRequest $request) => $request
                 ->attach(
                     'file_t0',
                     $leftBytes,
@@ -579,14 +694,48 @@ class ProcessDeepLearningImage implements ShouldQueue
                     $rightBytes,
                     basename($rightPath),
                     ['Content-Type' => 'image/tiff']
-                )
-                ->post($url, ['time_scalar' => '0.5'])
+                ),
+            ['time_scalar' => '0.5'],
+            $label
         );
+    }
 
-        unset($leftBytes, $rightBytes);
+    /**
+     * Post to the model's endpoint and return the TIFF it answers with.
+     *
+     * @param  callable(PendingRequest): PendingRequest  $attach
+     * @param  (callable(Response): void)|null  $onFailure  may throw something more specific
+     * @param  array<string, array<int, string>>|null  $headers  filled with the response headers
+     */
+    private function sendToWorker(
+        Model $model,
+        callable $attach,
+        array $fields,
+        string $label,
+        ?callable $onFailure = null,
+        ?array &$headers = null
+    ): string {
+        $worker = app(WorkerRequest::class);
+        $response = $worker->sendWithFallback(
+            (string) $model->predictionUrl(),
+            fn (string $url) => $attach($worker
+                ->for($model, self::REQUEST_TIMEOUT_SECONDS)
+                ->retry(
+                    3,
+                    2000,
+                    fn ($exception, $request) => $exception instanceof \Illuminate\Http\Client\RequestException
+                        && in_array($exception->response?->status(), [502, 503, 504], true),
+                    throw: false
+                ))
+                ->post($url, $fields)
+        );
 
         try {
             if ($response->failed()) {
+                if ($onFailure !== null) {
+                    $onFailure($response);
+                }
+
                 $detail = $this->summarise($response->body());
                 $message = match ($response->status()) {
                     404 => "Model {$model->slug} was not found while generating {$label}.",
@@ -600,6 +749,7 @@ class ProcessDeepLearningImage implements ShouldQueue
 
             $body = $response->body();
             $contentType = strtolower((string) $response->header('Content-Type'));
+            $headers = $response->headers();
         } finally {
             // Release local response reference and run PHP's cyclic collector
             // periodically so Guzzle/Laravel PendingRequest reference cycles

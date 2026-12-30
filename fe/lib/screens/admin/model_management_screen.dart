@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 
 import '../../models/model_info.dart';
 import '../../models/model_status_message.dart';
+import '../../models/model_task.dart';
 import '../../models/pagination.dart';
 import '../../services/admin_model_service.dart';
 import '../../services/api_client.dart';
@@ -142,6 +143,12 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
               '${model.status.toUpperCase()} · ${model.isActive ? t('common.active') : t('common.inactive')}',
             ),
             _ModelDetailLine(t('col.version'), model.version),
+            _ModelDetailLine(
+              tr('Jenis data', 'Data type'),
+              model.task.label(
+                isId: LocaleProvider.isIndonesian(context, listen: false),
+              ),
+            ),
             _ModelDetailLine(
               t('col.endpoint'),
               model.endpointUrl ?? model.baseUrl ?? '—',
@@ -1018,6 +1025,8 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
   /// answer, while an existing one keeps whatever it was registered with.
   bool _verifyTls = true;
 
+  ModelTask _task = ModelTask.frames;
+
   bool _isSaving = false;
   String? _error;
 
@@ -1033,6 +1042,7 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
     _description = TextEditingController(text: m?.description ?? '');
     _authToken = TextEditingController();
     _verifyTls = m?.verifyTls ?? true;
+    _task = m?.task ?? ModelTask.frames;
   }
 
   @override
@@ -1079,6 +1089,7 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
           verifyTls: widget.existing!.managedModelId == null
               ? _verifyTls
               : null,
+          task: _task == widget.existing!.task ? null : _task,
         );
       } else {
         await widget.service.create(
@@ -1088,6 +1099,7 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
           description: _description.text.trim(),
           authToken: _authToken.text.trim(),
           verifyTls: _verifyTls,
+          task: _task,
         );
       }
 
@@ -1278,6 +1290,25 @@ class _ModelFormDialogState extends State<_ModelFormDialog> {
 
                   const SizedBox(height: 16),
                 ],
+                DropdownButtonFormField<ModelTask>(
+                  initialValue: _task,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: tr('JENIS DATA', 'DATA TYPE'),
+                  ),
+                  items: [
+                    for (final task in ModelTask.values)
+                      DropdownMenuItem(
+                        value: task,
+                        child: Text(
+                          task.label(isId: LocaleProvider.isIndonesian(context)),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) => setState(() => _task = v ?? _task),
+                ),
+                const SizedBox(height: 16),
                 TextFormField(
                   controller: _description,
                   maxLines: 3,

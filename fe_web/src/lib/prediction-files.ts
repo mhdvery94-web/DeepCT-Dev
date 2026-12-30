@@ -1,4 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2.js";
+import type { ModelTask } from "@/lib/sinogram";
 
 // Standard 32-bit ZIP bundler in browser caps raw multi-TIFF bundling at 4 GiB - 1;
 // direct .zip uploads have NO fixed size limit (streamed in resumable 32 MiB chunks).
@@ -9,8 +10,9 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
   return value >>> 0;
 });
 
-export function validatePredictionFiles(files: File[]): "zip" | "tiff" {
-  if (!files.length) throw new Error("Choose one ZIP archive or multiple numbered TIFF frames.");
+export function validatePredictionFiles(files: File[], task: ModelTask = "frame_interpolation"): "zip" | "tiff" {
+  const sinogram = task === "sinogram_restoration";
+  if (!files.length) throw new Error(sinogram ? "Choose one ZIP archive or one or more sinogram TIFFs." : "Choose one ZIP archive or multiple numbered TIFF frames.");
   if (files.some((file) => !file.size)) throw new Error("Empty files cannot be uploaded.");
   if (files.length === 1 && /\.zip$/i.test(files[0].name)) {
     return "zip";
@@ -18,11 +20,12 @@ export function validatePredictionFiles(files: File[]): "zip" | "tiff" {
   if (!files.every((file) => /\.tiff?$/i.test(file.name))) {
     throw new Error("Choose one ZIP archive or TIFF frames only. Do not mix ZIPs and TIFFs.");
   }
-  if (files.length < 2) throw new Error("Select at least two numbered TIFF frames.");
-  if (files.some((file) => !/\d/.test(file.name.replace(/\.tiff?$/i, "")))) {
+  if (!sinogram && files.length < 2) throw new Error("Select at least two numbered TIFF frames.");
+  if (!sinogram && files.some((file) => !/\d/.test(file.name.replace(/\.tiff?$/i, "")))) {
     throw new Error("Include the frame number in each filename, for example frame_001.tif and frame_005.tif.");
   }
-  const names = files.map((file) => file.name.toLowerCase());
+  // Sinogram results are named after the source without its extension.
+  const names = files.map((file) => sinogram ? file.name.toLowerCase().replace(/\.tiff?$/, "") : file.name.toLowerCase());
   if (new Set(names).size !== names.length) throw new Error("Each TIFF frame must have a unique filename.");
   if (files.some((file) => /[\\/\x00]/.test(file.name) || encoder.encode(file.name).length > 255)) {
     throw new Error("Frame filenames must be simple names of at most 255 bytes.");
@@ -47,8 +50,9 @@ function record(size: number, write: (view: DataView) => void): ArrayBuffer {
  */
 export async function preparePredictionArchive(
   files: File[], onProgress: (percent: number) => void = () => {}, signal?: AbortSignal,
+  task: ModelTask = "frame_interpolation",
 ): Promise<File> {
-  const kind = validatePredictionFiles(files);
+  const kind = validatePredictionFiles(files, task);
   signal?.throwIfAborted();
   if (kind === "zip") return files[0];
 
@@ -115,7 +119,7 @@ export async function preparePredictionArchive(
   const digest = sha256(encoder.encode(manifest.join("\n")));
   signal?.throwIfAborted();
   const fingerprint = Array.from(digest.slice(0, 8), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return new File(parts, "ct-frames-" + fingerprint + ".zip", {
+  return new File(parts, (task === "sinogram_restoration" ? "sinogram-" : "ct-frames-") + fingerprint + ".zip", {
     type: "application/zip", lastModified: files.reduce((latest, file) => Math.max(latest, file.lastModified), 0),
   });
 }

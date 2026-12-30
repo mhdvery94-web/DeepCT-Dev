@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/model_status_message.dart';
+import '../../models/model_task.dart';
 import '../../models/prediction.dart';
 import '../../models/prediction_frame.dart';
 import '../../services/api_client.dart';
@@ -31,15 +32,24 @@ import '../../widgets/scanning_laser_overlay.dart';
 class UploadScreen extends StatefulWidget {
   final void Function(Prediction queued)? onQueued;
 
-  const UploadScreen({super.key, this.onQueued});
+  /// Replaced in tests only.
+  final MeService? meService;
+  final PredictionService? service;
+
+  const UploadScreen({
+    super.key,
+    this.onQueued,
+    this.meService,
+    this.service,
+  });
 
   @override
   State<UploadScreen> createState() => _UploadScreenState();
 }
 
 class _UploadScreenState extends State<UploadScreen> {
-  final MeService _meService = MeService();
-  final PredictionService _service = PredictionService();
+  late final MeService _meService = widget.meService ?? MeService();
+  late final PredictionService _service = widget.service ?? PredictionService();
   final ScrollController _scrollController = ScrollController();
 
   bool _loadingModels = true;
@@ -47,6 +57,23 @@ class _UploadScreenState extends State<UploadScreen> {
   String? _loadError;
   List<AvailableModel> _models = const [];
   AvailableModel? _selectedModel;
+
+  /// Decides what may be uploaded and what the screen calls it.
+  ModelTask get _task => _selectedModel?.task ?? ModelTask.frames;
+
+  /// Use [model] from here on. Files picked for the other kind of model are
+  /// dropped: numbered frames mean nothing to a sinogram model, and the
+  /// reverse. Call inside `setState`.
+  void _select(AvailableModel? model) {
+    final before = _task;
+    _selectedModel = model;
+    if (_task == before || _uploading) return;
+
+    _source?.close();
+    _source = null;
+    _fileName = null;
+    _uploadError = null;
+  }
 
   ArchiveSource? _source;
   String? _fileName;
@@ -198,9 +225,9 @@ class _UploadScreenState extends State<UploadScreen> {
       if (!mounted) return;
       setState(() {
         _models = models;
-        _selectedModel =
-            models.where((m) => m.isAvailable).firstOrNull ??
-            models.firstOrNull;
+        _select(
+          models.where((m) => m.isAvailable).firstOrNull ?? models.firstOrNull,
+        );
         _loadingModels = false;
       });
     } on ApiException catch (e) {
@@ -222,10 +249,11 @@ class _UploadScreenState extends State<UploadScreen> {
       final currentId = _selectedModel?.id;
       setState(() {
         _models = models;
-        _selectedModel =
-            models.where((m) => m.id == currentId).firstOrNull ??
-            models.where((m) => m.isAvailable).firstOrNull ??
-            models.firstOrNull;
+        _select(
+          models.where((m) => m.id == currentId).firstOrNull ??
+              models.where((m) => m.isAvailable).firstOrNull ??
+              models.firstOrNull,
+        );
         _refreshingModels = false;
       });
     } on ApiException catch (e) {
@@ -287,9 +315,18 @@ class _UploadScreenState extends State<UploadScreen> {
         final rawFrames = <({String name, Uint8List bytes})>[
           for (final f in tiffs) (name: f.name, bytes: await _bytesOf(f)),
         ];
-        final bundle = await compute(_bundleFramesWorker, rawFrames);
+        final task = _task;
+        final bundle = await compute(_bundleFramesWorker, (
+          files: rawFrames,
+          filename: task.archiveName,
+        ));
 
         if (!mounted) return;
+        // The model was switched while the files were being packed.
+        if (task != _task) {
+          setState(() => _bundling = false);
+          return;
+        }
 
         final previous = _source;
         setState(() {
@@ -320,8 +357,8 @@ class _UploadScreenState extends State<UploadScreen> {
       _fileName = null;
       _uploadError = LocaleProvider.tr(
         context,
-        id: 'Pilih satu arsip .zip, atau satu atau lebih berkas .tif bernomor (bukan campuran format).',
-        en: 'Select one .zip archive, or one or more numbered .tif files (not mixed formats).',
+        id: 'Pilih satu arsip .zip, atau satu atau lebih berkas .tif${_task.isSinogram ? '' : ' bernomor'} (bukan campuran format).',
+        en: 'Select one .zip archive, or one or more ${_task.isSinogram ? '' : 'numbered '}.tif files (not mixed formats).',
         listen: false,
       );
     });
@@ -399,8 +436,8 @@ class _UploadScreenState extends State<UploadScreen> {
       title: isId ? 'Batalkan Unggahan' : 'Discard Upload',
       content: Text(
         isId
-            ? 'Frame yang baru saja diunggah akan dihapus dan tidak akan dianalisis.'
-            : 'The uploaded frames will be removed and will not be analyzed.',
+            ? '${prediction.isSinogram ? 'Sinogram' : 'Frame'} yang baru saja diunggah akan dihapus dan tidak akan dianalisis.'
+            : 'The uploaded ${prediction.isSinogram ? 'sinograms' : 'frames'} will be removed and will not be analyzed.',
       ),
       actions: [
         TextButton(
@@ -630,10 +667,15 @@ class _UploadScreenState extends State<UploadScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                tr(
-                  'Unggah arsip .zip atau kumpulan frame .tif tomografi CT untuk diproses pada server GPU BRIN.',
-                  'Upload a .zip archive or numbered .tif CT tomography frames for processing on the BRIN GPU server.',
-                ),
+                _task.isSinogram
+                    ? tr(
+                        'Unggah sinogram Gamma CT yang baris proyeksinya hilang untuk dipulihkan pada server GPU BRIN.',
+                        'Upload Gamma CT sinograms with missing projection rows to restore them on the BRIN GPU server.',
+                      )
+                    : tr(
+                        'Unggah arsip .zip atau kumpulan frame .tif tomografi CT untuk diproses pada server GPU BRIN.',
+                        'Upload a .zip archive or numbered .tif CT tomography frames for processing on the BRIN GPU server.',
+                      ),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 20),
@@ -658,8 +700,8 @@ class _UploadScreenState extends State<UploadScreen> {
                       Expanded(
                         child: Text(
                           tr(
-                            'Menyiapkan arsip frame TIFF (mode cepat tanpa kompresi)…',
-                            'Preparing TIFF frame archive (fast uncompressed mode)…',
+                            'Menyiapkan arsip TIFF (mode cepat tanpa kompresi)…',
+                            'Preparing TIFF archive (fast uncompressed mode)…',
                           ),
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: AppColors.navyPrimary,
@@ -711,17 +753,18 @@ class _UploadScreenState extends State<UploadScreen> {
                   setState(() {
                     _models = models;
                     final selected = _selectedModel;
-                    _selectedModel = (selected != null
-                            ? models.where((m) => m.id == selected.id).firstOrNull
-                            : null) ??
-                        models.where((m) => m.isAvailable).firstOrNull ??
-                        models.firstOrNull;
+                    _select(
+                      (selected != null
+                              ? models
+                                    .where((m) => m.id == selected.id)
+                                    .firstOrNull
+                              : null) ??
+                          models.where((m) => m.isAvailable).firstOrNull ??
+                          models.firstOrNull,
+                    );
                   });
                 },
               ),
-              const SizedBox(height: 18),
-
-              const _RequirementsCard(),
               const SizedBox(height: 18),
 
               Row(
@@ -754,9 +797,13 @@ class _UploadScreenState extends State<UploadScreen> {
 
               _section(
                 context,
-                tr('2. Pilih Dataset Citra', '2. Select Image Dataset'),
+                _task.isSinogram
+                    ? tr('2. Pilih Sinogram', '2. Select Sinograms')
+                    : tr('2. Pilih Dataset Citra', '2. Select Image Dataset'),
               ),
               const SizedBox(height: 8),
+              _RequirementsCard(task: _task),
+              const SizedBox(height: 12),
               _buildFilePicker(context),
               const SizedBox(height: 20),
 
@@ -820,6 +867,8 @@ class _UploadScreenState extends State<UploadScreen> {
                           ? tr('Sedang Mengunggah…', 'Uploading…')
                           : (_isResume
                                 ? tr('Lanjutkan Unggahan', 'Resume Upload')
+                                : _task.isSinogram
+                                ? tr('Unggah Sinogram', 'Upload Sinograms')
                                 : tr('Unggah Dataset Citra', 'Upload Image Dataset')),
                     ),
                     style: ElevatedButton.styleFrom(
@@ -873,7 +922,7 @@ class _UploadScreenState extends State<UploadScreen> {
             model: model,
             selected: _selectedModel?.id == model.id,
             onTap: model.isAvailable
-                ? () => setState(() => _selectedModel = model)
+                ? () => setState(() => _select(model))
                 : null,
           ),
       ],
@@ -923,8 +972,12 @@ class _UploadScreenState extends State<UploadScreen> {
                   ? _fileName!
                   : LocaleProvider.tr(
                       context,
-                      id: 'Ketuk untuk Memilih Dataset Citra',
-                      en: 'Tap to Choose Image Dataset',
+                      id: _task.isSinogram
+                          ? 'Ketuk untuk Memilih Sinogram'
+                          : 'Ketuk untuk Memilih Dataset Citra',
+                      en: _task.isSinogram
+                          ? 'Tap to Choose Sinograms'
+                          : 'Tap to Choose Image Dataset',
                     ),
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.titleMedium?.copyWith(
@@ -937,8 +990,12 @@ class _UploadScreenState extends State<UploadScreen> {
                   ? _formatBytes(_source!.length)
                   : LocaleProvider.tr(
                       context,
-                      id: 'Satu arsip .zip atau beberapa frame .tif bernomor',
-                      en: 'One .zip archive or multiple numbered .tif frames',
+                      id: _task.isSinogram
+                          ? 'Satu atau beberapa berkas .tif, atau satu arsip .zip'
+                          : 'Satu arsip .zip atau beberapa frame .tif bernomor',
+                      en: _task.isSinogram
+                          ? 'One or more .tif files, or one .zip archive'
+                          : 'One .zip archive or multiple numbered .tif frames',
                     ),
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: hasFile
@@ -977,6 +1034,8 @@ class _UploadScreenState extends State<UploadScreen> {
   Widget _buildUploadedPanel(BuildContext context) {
     final prediction = _uploaded!;
     final count = _uploadedFrames.length;
+    final nounId = prediction.isSinogram ? 'sinogram' : 'frame';
+    final nounEn = prediction.isSinogram ? 'sinograms' : 'frames';
     String tr(String id, String en) =>
         LocaleProvider.tr(context, id: id, en: en);
 
@@ -1002,8 +1061,8 @@ class _UploadScreenState extends State<UploadScreen> {
               Expanded(
                 child: Text(
                   tr(
-                    '${prediction.inputFilesCount} frame berhasil diunggah',
-                    '${prediction.inputFilesCount} frames uploaded',
+                    '${prediction.inputFilesCount} $nounId berhasil diunggah',
+                    '${prediction.inputFilesCount} $nounEn uploaded',
                   ),
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
@@ -1013,8 +1072,8 @@ class _UploadScreenState extends State<UploadScreen> {
           const SizedBox(height: 6),
           Text(
             tr(
-              'Dataset belum diproses di GPU. Anda dapat meninjau frame terlebih dahulu lalu tekan Mulai Prediksi.',
-              'Dataset has not started on GPU yet. Preview the frames first, then tap Start Prediction.',
+              'Dataset belum diproses di GPU. Anda dapat meninjau $nounId terlebih dahulu lalu tekan Mulai Prediksi.',
+              'Dataset has not started on GPU yet. Preview the $nounEn first, then tap Start Prediction.',
             ),
             style: Theme.of(context).textTheme.bodySmall,
           ),
@@ -1024,7 +1083,9 @@ class _UploadScreenState extends State<UploadScreen> {
               onPressed: _openUploadedPreview,
               icon: const Icon(Icons.image_outlined, size: 18),
               label: Text(
-                tr('Pratinjau $count Frame', 'Preview $count Frames'),
+                prediction.isSinogram
+                    ? tr('Pratinjau $count Sinogram', 'Preview $count Sinograms')
+                    : tr('Pratinjau $count Frame', 'Preview $count Frames'),
               ),
             ),
           const SizedBox(height: 12),
@@ -1070,26 +1131,15 @@ class _UploadScreenState extends State<UploadScreen> {
 }
 
 class _RequirementsCard extends StatelessWidget {
-  const _RequirementsCard();
+  final ModelTask task;
+
+  const _RequirementsCard({required this.task});
 
   @override
   Widget build(BuildContext context) {
     String tr(String id, String en) =>
         LocaleProvider.tr(context, id: id, en: en);
-    final rules = [
-      tr(
-        'Arsip .zip berisi citra .tif / .tiff, atau pilih beberapa frame .tif langsung',
-        'A .zip archive of .tif / .tiff images, or select multiple .tif frames directly',
-      ),
-      tr(
-        'Minimal dua frame bernomor berurutan (mis. frame_001.tif dan frame_005.tif)',
-        'At least two numbered frames (e.g. frame_001.tif and frame_005.tif)',
-      ),
-      tr(
-        'Tanpa batas ukuran berkas tetap (chunk 32 MiB otomatis mendukung resume)',
-        'No fixed file size cap (32 MiB resumable chunks)',
-      ),
-    ];
+    final rules = task.rules(isId: LocaleProvider.isIndonesian(context));
 
     return Container(
       width: double.infinity,
@@ -1200,6 +1250,14 @@ class _ModelOption extends StatelessWidget {
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
+                    Text(
+                      model.task.label(
+                        isId: LocaleProvider.isIndonesian(context),
+                      ),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: AppColors.textMuted,
+                      ),
+                    ),
                     if (model.accuracy != null)
                       Text(
                         '${LocaleProvider.tr(context, id: 'Akurasi', en: 'Accuracy')} ${model.accuracy!.toStringAsFixed(1)}%',
@@ -1254,5 +1312,5 @@ class _ModelOption extends StatelessWidget {
 /// Top-level entrypoint for [compute] so bundling TIFF frames into an
 /// uncompressed ZIP archive runs off the UI isolate.
 Future<({Uint8List bytes, String filename})> _bundleFramesWorker(
-  List<({String name, Uint8List bytes})> files,
-) => bundleFrames(files);
+  ({List<({String name, Uint8List bytes})> files, String filename}) job,
+) => bundleFrames(job.files, filename: job.filename);

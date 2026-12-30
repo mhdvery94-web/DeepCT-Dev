@@ -1,5 +1,6 @@
 import '../config/api_config.dart';
 import '../models/model_info.dart';
+import '../models/model_task.dart';
 import '../models/pagination.dart';
 import 'api_client.dart';
 
@@ -95,6 +96,7 @@ class AdminModelService {
     String? description,
     String? authToken,
     bool verifyTls = true,
+    ModelTask task = ModelTask.frames,
   }) async {
     final body = await _api.post(
       ApiConfig.adminModels,
@@ -104,6 +106,7 @@ class AdminModelService {
         'endpoint_url': endpointUrl,
         if (authToken != null && authToken.isNotEmpty) 'auth_token': authToken,
         'verify_tls': verifyTls,
+        'task': task.wireName,
         if (description != null && description.isNotEmpty)
           'description': description,
       },
@@ -132,6 +135,7 @@ class AdminModelService {
     String? description,
     String? authToken,
     bool? verifyTls,
+    ModelTask? task,
   }) async {
     // Build the payload explicitly so we only send fields the caller changed.
     final data = <String, dynamic>{};
@@ -141,6 +145,7 @@ class AdminModelService {
     if (description != null) data['description'] = description;
     if (authToken != null) data['auth_token'] = authToken;
     if (verifyTls != null) data['verify_tls'] = verifyTls;
+    if (task != null) data['task'] = task.wireName;
 
     final body = await _api.put('${ApiConfig.adminModels}/$id', data: data);
 

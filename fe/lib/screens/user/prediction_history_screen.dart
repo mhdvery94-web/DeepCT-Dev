@@ -736,8 +736,8 @@ class _PredictionCard extends StatelessWidget {
               _fact(
                 context,
                 trEn(
-                  '${prediction.inputFilesCount} frame masuk',
-                  '${prediction.inputFilesCount} frames in',
+                  '${prediction.inputFilesCount} ${prediction.isSinogram ? 'sinogram' : 'frame'} masuk',
+                  '${prediction.inputFilesCount} ${prediction.isSinogram ? 'sinograms' : 'frames'} in',
                 ),
               ),
               if (prediction.isUploaded)
@@ -746,16 +746,16 @@ class _PredictionCard extends StatelessWidget {
                 _fact(
                   context,
                   trEn(
-                    '${prediction.outputFilesCount} frame dibuat',
-                    '${prediction.outputFilesCount} generated',
+                    '${prediction.outputFilesCount} ${prediction.isSinogram ? 'sinogram dipulihkan' : 'frame dibuat'}',
+                    '${prediction.outputFilesCount} ${prediction.isSinogram ? 'restored' : 'generated'}',
                   ),
                 ),
               if (prediction.isCompleted)
                 _fact(
                   context,
                   trEn(
-                    '${prediction.outputFilesCount} frame dibuat',
-                    '${prediction.outputFilesCount} generated',
+                    '${prediction.outputFilesCount} ${prediction.isSinogram ? 'sinogram dipulihkan' : 'frame dibuat'}',
+                    '${prediction.outputFilesCount} ${prediction.isSinogram ? 'restored' : 'generated'}',
                   ),
                 ),
               if (prediction.isCompleted &&
@@ -1011,8 +1011,11 @@ class _PredictionCard extends StatelessWidget {
         ? '${(progress * 100).toStringAsFixed(0)}%'
         : tr('Memproses…', 'Processing…');
     final countLabel = expected != null && expected > 0
-        ? '$generated / $expected ${tr('frame', 'frames')}'
-        : tr('$generated frame selesai', '$generated frames done');
+        ? '$generated / $expected ${prediction.isSinogram ? tr('sinogram', 'sinograms') : tr('frame', 'frames')}'
+        : tr(
+            '$generated ${prediction.isSinogram ? 'sinogram' : 'frame'} selesai',
+            '$generated ${prediction.isSinogram ? 'sinograms' : 'frames'} done',
+          );
 
     return Container(
       key: Key('prediction-progress-${prediction.id}'),

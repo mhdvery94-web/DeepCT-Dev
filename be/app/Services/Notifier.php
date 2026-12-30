@@ -122,8 +122,10 @@ class Notifier
         self::push(
             self::user($record->user_id),
             type: 'prediction.completed',
-            title: 'Interpolation finished',
-            body: "{$frames} frame(s) generated for {$record->file_name}. "
+            title: $record->isSinogram() ? 'Sinogram restoration finished' : 'Interpolation finished',
+            body: ($record->isSinogram()
+                ? "{$frames} of {$record->input_files_count} sinogram(s) restored for {$record->file_name}. "
+                : "{$frames} frame(s) generated for {$record->file_name}. ")
                 . 'Results are deleted 24 hours after they are produced.',
             link: "predictions/{$record->id}",
             meta: ['analysis_record_id' => $record->id, 'job_id' => $record->job_id],
@@ -139,7 +141,7 @@ class Notifier
         self::push(
             self::user($record->user_id),
             type: 'prediction.failed',
-            title: 'Interpolation failed',
+            title: $record->isSinogram() ? 'Sinogram restoration failed' : 'Interpolation failed',
             body: self::preview($error),
             link: "predictions/{$record->id}",
             meta: ['analysis_record_id' => $record->id, 'job_id' => $record->job_id],

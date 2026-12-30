@@ -164,6 +164,11 @@ class ModelCatalogSync
                     }
                 }
 
+                // A catalogue that says nothing leaves the current task alone.
+                if (in_array($entry['task'] ?? null, Model::TASKS, true)) {
+                    $model->task = $entry['task'];
+                }
+
                 if ($isNew) {
                     $model->fill([
                         'is_active' => $identity ? (bool) ($entry['active'] ?? false) : true,

@@ -1,3 +1,5 @@
+import 'model_task.dart';
+
 /// One interpolation job belonging to the signed-in researcher.
 ///
 /// Mirrors the payloads of `GET /api/predictions` and
@@ -46,6 +48,14 @@ class Prediction {
   /// just because the job completed.
   final List<FrameProvenance> frameProvenance;
 
+  /// What this run did with its files. Kept on the record itself, so it stays
+  /// true after the model is edited or deleted.
+  final ModelTask task;
+
+  /// What happened to each uploaded sinogram. Only the detail endpoint sends
+  /// it, and only for runs whose [task] is [ModelTask.sinogram].
+  final List<SinogramDetail> sinograms;
+
   /// How the interpolation scored against a frame the archive already held.
   ///
   /// Null is the common case and not an error: it means the upload offered no
@@ -87,6 +97,8 @@ class Prediction {
     this.filesDeletedAt,
     this.filesAvailable,
     this.frameProvenance = const [],
+    this.task = ModelTask.frames,
+    this.sinograms = const [],
     this.validation,
     this.comparison = const [],
     this.rerunOfId,
@@ -117,6 +129,16 @@ class Prediction {
         ? rawFrames.map((e) => e.toString()).toList()
         : const <String>[];
 
+    // One column, two shapes: which one follows from the task.
+    final task = ModelTask.parse(json['task']);
+    final rawDetails = json['frame_provenance'];
+    final details = rawDetails is List
+        ? rawDetails
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList()
+        : const <Map<String, dynamic>>[];
+
     return Prediction(
       id: _toInt(json['id']),
       jobId: json['job_id']?.toString() ?? '',
@@ -143,14 +165,13 @@ class Prediction {
       filesAvailable: json['files_available'] is bool
           ? json['files_available'] as bool
           : null,
-      frameProvenance: json['frame_provenance'] is List
-          ? (json['frame_provenance'] as List)
-                .whereType<Map>()
-                .map((e) => FrameProvenance.fromJson(
-                      Map<String, dynamic>.from(e),
-                    ))
-                .toList()
-          : const <FrameProvenance>[],
+      frameProvenance: task.isSinogram
+          ? const <FrameProvenance>[]
+          : details.map(FrameProvenance.fromJson).toList(),
+      task: task,
+      sinograms: task.isSinogram
+          ? details.map(SinogramDetail.fromJson).toList()
+          : const <SinogramDetail>[],
       validation: json['validation'] is Map
           ? HoldOutValidation.fromJson(
               Map<String, dynamic>.from(json['validation'] as Map),
@@ -222,6 +243,16 @@ class Prediction {
     return isId ? 'Tersisa $minutes menit' : '${minutes}m left';
   }
 
+  bool get isSinogram => task.isSinogram;
+
+  /// The uploaded file [output] was restored from.
+  String? sourceOf(String output) {
+    for (final detail in sinograms) {
+      if (detail.output == output) return detail.source;
+    }
+    return null;
+  }
+
   String get displayName => fileName ?? 'Job ${jobId.split('-').first}';
 
   String get modelLabel {
@@ -283,6 +314,86 @@ class FrameProvenance {
       generation: Prediction._toInt(json['generation'], 1),
       syntheticParents: Prediction._toInt(json['synthetic_parents']),
     );
+  }
+}
+
+/// What happened to one uploaded sinogram.
+class SinogramDetail {
+  /// The uploaded file.
+  final String source;
+
+  /// The restored file, or null when the sinogram was refused.
+  final String? output;
+
+  final int missingRows;
+  final int totalRows;
+
+  /// The longest run of consecutive missing rows, and its share of the height.
+  final int widestGapRows;
+  final double widestGapPercent;
+
+  /// The gap is wide enough that the restored rows need checking.
+  final bool needsChecking;
+
+  final String? reasonCode;
+  final String? reason;
+
+  const SinogramDetail({
+    required this.source,
+    this.output,
+    this.missingRows = 0,
+    this.totalRows = 0,
+    this.widestGapRows = 0,
+    this.widestGapPercent = 0,
+    this.needsChecking = false,
+    this.reasonCode,
+    this.reason,
+  });
+
+  bool get isRestored => output != null;
+
+  factory SinogramDetail.fromJson(Map<String, dynamic> json) {
+    final percent = json['widest_gap_percent'];
+
+    return SinogramDetail(
+      source: json['source']?.toString() ?? '-',
+      output: json['status'] == 'restored' ? json['frame']?.toString() : null,
+      missingRows: Prediction._toInt(json['missing_rows']),
+      totalRows: Prediction._toInt(json['total_rows']),
+      widestGapRows: Prediction._toInt(json['widest_gap_rows']),
+      widestGapPercent: percent is num ? percent.toDouble() : 0,
+      needsChecking: json['quality'] == 'warning',
+      reasonCode: json['reason_code']?.toString(),
+      reason: json['reason']?.toString(),
+    );
+  }
+
+  static const _englishReasons = {
+    'not_tiff': 'The file is not a readable TIFF.',
+    'not_single_image': 'The file must hold one grayscale image.',
+    'not_16bit': 'The sinogram must be a 16-bit TIFF.',
+    'width_out_of_range': 'The sinogram must be 64 to 256 pixels wide.',
+    'height_out_of_range':
+        'The number of projections is outside the supported range.',
+    'no_missing_rows': 'No projection rows are missing from this sinogram.',
+    'gap_too_wide': 'The widest gap is above 30% of the sinogram height.',
+  };
+
+  /// Why it was refused. The model server answers in Indonesian; the codes it
+  /// sends along are translated.
+  String reasonText({required bool isId}) =>
+      (isId ? null : _englishReasons[reasonCode]) ??
+      reason ??
+      reasonCode ??
+      '-';
+
+  String gapText({required bool isId}) {
+    final rounded = widestGapPercent.toStringAsFixed(1);
+    final percent = rounded.endsWith('.0')
+        ? rounded.substring(0, rounded.length - 2)
+        : (isId ? rounded.replaceFirst('.', ',') : rounded);
+
+    return '$percent%';
   }
 }
 

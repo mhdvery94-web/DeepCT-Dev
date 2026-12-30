@@ -325,6 +325,7 @@ class PredictionUploadController extends Controller
                 'id' => $record->id,
                 'job_id' => $record->job_id,
                 'status' => $record->status,
+                'task' => $record->task,
                 'input_files_count' => $record->input_files_count,
                 'queue_position' => $this->queuePosition($record),
                 'expires_at' => $record->expires_at->toIso8601String(),
