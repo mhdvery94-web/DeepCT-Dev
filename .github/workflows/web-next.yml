@@ -27,9 +27,9 @@ jobs:
       run:
         working-directory: fe_web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: npm
@@ -55,7 +55,7 @@ jobs:
       group: deepct-web-pi-production
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Prepare Pi Node.js runtime
         run: |
