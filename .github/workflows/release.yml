@@ -64,9 +64,9 @@ env:
   # Other branches have no default endpoint and fail preflight safely.
   API_BASE_URL: >-
     ${{ github.ref == 'refs/heads/main'
-        && (github.event.inputs.api_base_url || vars.RASPI_API_BASE_URL || vars.API_BASE_URL)
+        && (github.event.inputs.api_base_url || vars.RASPI_API_BASE_URL || vars.API_BASE_URL || 'https://api.deepct-ai.com/api')
         || startsWith(github.ref, 'refs/tags/v')
-        && (github.event.inputs.api_base_url || vars.RASPI_API_BASE_URL || vars.API_BASE_URL)
+        && (github.event.inputs.api_base_url || vars.RASPI_API_BASE_URL || vars.API_BASE_URL || 'https://api.deepct-ai.com/api')
         || github.ref_name == 'staging'
         && vars.STAGING_API_BASE_URL
         || github.ref_name == 'develop'
@@ -86,12 +86,27 @@ jobs:
   preflight:
     name: Check the API address
     runs-on: ubuntu-latest
+    outputs:
+      api_base_url: ${{ steps.resolve.outputs.api_base_url }}
     steps:
       - name: Validate API_BASE_URL
+        id: resolve
         run: |
           set -euo pipefail
 
-          if [ -z "${API_BASE_URL:-}" ]; then
+          RESOLVED="${API_BASE_URL:-}"
+          # Production main/tags never compile against retired ngrok tunnels;
+          # fall back cleanly to the Cloudflare Tunnel HTTPS endpoint.
+          if [ "${GITHUB_REF}" = "refs/heads/main" ] || [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            case "$RESOLVED" in
+              *ngrok*|'')
+                echo "::notice::Overriding retired ngrok/empty API_BASE_URL with https://api.deepct-ai.com/api"
+                RESOLVED="https://api.deepct-ai.com/api"
+                ;;
+            esac
+          fi
+
+          if [ -z "$RESOLVED" ]; then
             echo "::error::API_BASE_URL is empty. Configure DEVELOP_API_BASE_URL or STAGING_API_BASE_URL for previews; RASPI_API_BASE_URL for main/version tags."
             exit 1
           fi
@@ -99,17 +114,18 @@ jobs:
           # ApiConfig.baseUrl is documented as "including the /api prefix" and
           # the client appends paths straight onto it: without the suffix every
           # call goes to /login instead of /api/login.
-          case "$API_BASE_URL" in
+          case "$RESOLVED" in
             */api|*/api/) ;;
             *)
-              echo "::error::API_BASE_URL is '$API_BASE_URL', which does not end in /api."
+              echo "::error::API_BASE_URL is '$RESOLVED', which does not end in /api."
               echo "The client appends paths directly to it, so every request would 404."
-              echo "Set the API variable for this branch to '${API_BASE_URL%/}/api'."
+              echo "Set the API variable for this branch to '${RESOLVED%/}/api'."
               exit 1
               ;;
           esac
 
-          echo "API_BASE_URL = $API_BASE_URL"
+          echo "api_base_url=$RESOLVED" >> "$GITHUB_OUTPUT"
+          echo "API_BASE_URL = $RESOLVED"
 
   test:
     name: Tests
@@ -373,11 +389,10 @@ jobs:
           pm2 startOrReload deploy/pm2/ecosystem.config.cjs \
             --only deepct-app --update-env
 
-          # The tunnel is independent of Laravel deploys. Restarting an ngrok
-          # endpoint without a reserved URL can change its public hostname, so
-          # start it once and then let PM2 keep it alive across crashes/reboots.
-          if ! pm2 describe deepct-ngrok >/dev/null 2>&1; then
-            pm2 start deploy/pm2/ecosystem.config.cjs --only deepct-ngrok
+          # ngrok is retired (replaced by Cloudflare Tunnel + Caddy :8088).
+          # Ensure no legacy PM2 ngrok process lingers after deploy.
+          if pm2 describe deepct-ngrok >/dev/null 2>&1; then
+            pm2 delete deepct-ngrok || true
           fi
           pm2 save
 
@@ -533,10 +548,12 @@ jobs:
 
       - name: Build
         working-directory: fe
+        env:
+          RESOLVED_API_BASE_URL: ${{ needs.preflight.outputs.api_base_url }}
         run: |
           flutter pub get
-          flutter build apk --release --dart-define=API_BASE_URL=$API_BASE_URL
-          mv build/app/outputs/flutter-apk/app-deepCT-ai.apk \
+          flutter build apk --release --dart-define=API_BASE_URL="$RESOLVED_API_BASE_URL"
+          cp build/app/outputs/flutter-apk/app-release.apk \
              "$GITHUB_WORKSPACE/brin-neutron-ct.apk"
 
       - uses: actions/upload-artifact@v4
@@ -549,7 +566,7 @@ jobs:
     # `test` is here rather than in front of the builds. Nothing is published
     # from a tree that does not pass its own tests; the builds simply no longer
     # queue behind the suite to find that out.
-    needs: [test, test-backend, test-model-cpu, android]
+    needs: [preflight, test, test-backend, test-model-cpu, android]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
@@ -558,6 +575,7 @@ jobs:
     # read the `secrets` context — it can read `env`. This is the supported way
     # to make a step conditional on a secret existing.
     env:
+      RESOLVED_API_BASE_URL: ${{ needs.preflight.outputs.api_base_url }}
       RCLONE_DRIVE_TOKEN: ${{ secrets.RCLONE_DRIVE_TOKEN }}
       GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
     steps:
@@ -575,7 +593,7 @@ jobs:
           MARKDOWN
           {
             echo
-            echo "Compiled against \`${API_BASE_URL}\`."
+            echo "Compiled against \`${RESOLVED_API_BASE_URL}\`."
             echo
             echo "Built from \`${GITHUB_SHA}\`."
           } >> notes.md
@@ -703,3 +721,82 @@ jobs:
           echo "::notice::Google Drive upload skipped."
           echo "Set the repository secrets RCLONE_DRIVE_TOKEN and GDRIVE_FOLDER_ID"
           echo "to enable it. See the comment in .github/workflows/release.yml."
+
+  publish-apk-web:
+    name: Publish Android APK to Web Portal (Raspberry Pi)
+    needs: [preflight, test, test-backend, test-model-cpu, android, raspi]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: [self-hosted, Linux, ARM64, deepct-raspi]
+    concurrency:
+      group: raspi-apk-publish
+      cancel-in-progress: false
+    env:
+      RELEASE_DIR: /var/www/deepct-ai/storage/app/private/mobile-releases
+      RESOLVED_API_BASE_URL: ${{ needs.preflight.outputs.api_base_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android
+          path: dist
+
+      - name: Stage versioned APK and update latest.json on Raspberry Pi
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RELEASE_DIR"
+          PUBSPEC_VER="$(sed -n 's/^version:[[:space:]]*//p' fe/pubspec.yaml | head -n 1 | tr -d '\r\n ')"
+          VERSION_NAME="${PUBSPEC_VER%%+*}"
+          VERSION_CODE="${PUBSPEC_VER##*+}"
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ] || [ "$VERSION_NAME" = "$PUBSPEC_VER" ]; then
+            echo "::error::Cannot parse version from fe/pubspec.yaml ('$PUBSPEC_VER')."
+            exit 1
+          fi
+
+          FILENAME="deepct-ai-v${VERSION_NAME}-build${VERSION_CODE}.apk"
+          TMP_APK="${RELEASE_DIR}/.${FILENAME}.tmp.${GITHUB_RUN_ID}"
+          TARGET_APK="${RELEASE_DIR}/${FILENAME}"
+
+          cp dist/brin-neutron-ct.apk "$TMP_APK"
+          chmod 644 "$TMP_APK"
+          mv -f "$TMP_APK" "$TARGET_APK"
+
+          TMP_JSON="${RELEASE_DIR}/.latest.json.tmp.${GITHUB_RUN_ID}"
+          UPDATED_AT="$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"
+          NOTES="Pembaruan DeepCT Mobile v${VERSION_NAME} (build ${VERSION_CODE}): dukungan pemulihan sinogram Gamma CT (NAFNet-48), pilihan pemindaian 180/360 derajat, dan akses aman HTTPS (${RESOLVED_API_BASE_URL})."
+
+          php -r '
+            $payload = [
+              "filename" => $argv[1],
+              "version_name" => $argv[2],
+              "version_code" => (int) $argv[3],
+              "updated_at" => $argv[4],
+              "release_notes" => $argv[5],
+            ];
+            file_put_contents($argv[6], json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
+          ' "$FILENAME" "$VERSION_NAME" "$VERSION_CODE" "$UPDATED_AT" "$NOTES" "$TMP_JSON"
+          chmod 644 "$TMP_JSON"
+          mv -f "$TMP_JSON" "${RELEASE_DIR}/latest.json"
+
+          echo "Published $FILENAME to $RELEASE_DIR"
+
+      - name: Verify web portal /api/mobile-app/latest endpoint
+        run: |
+          set -euo pipefail
+          PUBSPEC_VER="$(sed -n 's/^version:[[:space:]]*//p' fe/pubspec.yaml | head -n 1 | tr -d '\r\n ')"
+          EXPECTED_CODE="${PUBSPEC_VER##*+}"
+          BODY="$(curl -fsS http://127.0.0.1:8000/api/mobile-app/latest)"
+          echo "$BODY"
+          php -r '
+            $d = json_decode($argv[1], true);
+            if (!($d["success"] ?? false) || !($d["data"]["available"] ?? false)) {
+              fwrite(STDERR, "Endpoint did not report available APK.\n");
+              exit(1);
+            }
+            if ((int) ($d["data"]["version_code"] ?? 0) !== (int) $argv[2]) {
+              fwrite(STDERR, "Expected version_code " . $argv[2] . " but got " . ($d["data"]["version_code"] ?? "null") . "\n");
+              exit(1);
+            }
+          ' "$BODY" "$EXPECTED_CODE"
+          echo "Web portal APK endpoint verified (build $EXPECTED_CODE)."

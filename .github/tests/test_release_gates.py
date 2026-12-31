@@ -1,9 +1,11 @@
 """Local workflow graph regression checks (Python + PyYAML).
 
-Exercise failed-job propagation and model-only trigger admission, rather than
-comparing YAML source text. Run: python -m unittest discover -s .github/tests -v
+Exercise failed-job propagation, model-only trigger admission, and enforcement
+that retired Vercel/ngrok deployment paths stay disabled.
+Run: python -m unittest .github/tests/test_release_gates.py -v
 """
 import fnmatch
+import json
 from pathlib import Path
 import unittest
 
@@ -13,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def workflow(name):
-    return yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
+    return yaml.safe_load((ROOT / '.github/workflows' / name).read_text(encoding='utf-8'))
 
 
 def ancestors(jobs, job):
@@ -29,8 +31,8 @@ def ancestors(jobs, job):
 class ReleaseGates(unittest.TestCase):
     def test_failed_cpu_gate_blocks_every_deployment_and_publication(self):
         for name, targets in (
-            ('release.yml', ['vercel', 'raspi', 'publish']),
-            ('web-next.yml', ['deploy']),
+            ('release.yml', ['raspi', 'publish', 'publish-apk-web']),
+            ('web-next.yml', ['deploy-pi']),
         ):
             jobs = workflow(name)['jobs']
             for target in targets:
@@ -53,6 +55,23 @@ class ReleaseGates(unittest.TestCase):
                     'deepct-model-server/app/uploads.py', p) for p in paths)
                 self.assertTrue(branch_matches and path_matches,
                                 f'model-only {branch} push skips Next checks/deployment gates')
+
+    def test_vercel_and_ngrok_deployments_are_disabled(self):
+        for name in ('release.yml', 'web-next.yml'):
+            raw = (ROOT / '.github/workflows' / name).read_text(encoding='utf-8').lower()
+            jobs = workflow(name)['jobs']
+            self.assertNotIn('vercel', jobs, f'{name} still defines a vercel job')
+            self.assertNotIn('vercel@', raw, f'{name} still invokes vercel CLI')
+            self.assertNotIn('--only deepct-ngrok', raw, f'{name} still starts deepct-ngrok')
+
+        ecosystem = (ROOT / 'be/deploy/pm2/ecosystem.config.cjs').read_text(encoding='utf-8')
+        self.assertNotIn('deepct-ngrok', ecosystem, 'PM2 ecosystem still defines deepct-ngrok')
+        self.assertFalse((ROOT / 'fe/vercel-build.sh').exists(), 'Retired fe/vercel-build.sh still exists')
+
+        for rel in ('vercel.json', 'fe/vercel.json', 'fe_web/vercel.json'):
+            cfg = json.loads((ROOT / rel).read_text(encoding='utf-8'))
+            self.assertIs(cfg.get('git', {}).get('deploymentEnabled'), False,
+                          f'{rel} must disable Vercel git deployments')
 
 
 if __name__ == '__main__':
