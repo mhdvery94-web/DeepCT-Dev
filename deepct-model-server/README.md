@@ -1,6 +1,8 @@
 # DeepCT Model Server (Edge GPU Inference)
 
-Layanan inferensi FastAPI untuk model deep learning tomografi CT pada node edge GPU (ASUS TUF + e-GPU). Seluruh rute/konfigurasi asisten LLM/Ollama telah dihapus agar VRAM GPU sepenuhnya didedikasikan untuk inferensi CT.
+> **Status Produksi Aktual (1 Januari 2027):** Berjalan di ASUS TUF F15 (`tomography-ai.service`, port `:8000`) menggunakan **GPU internal NVIDIA RTX 4060 8 GB** sebagai akselerator aktif harian (e-GPU RTX 5070 Ti sudah tidak digunakan dalam operasi harian). Model produksi aktif: `ginet-tcd-revisi` (`STUNet_2to1_TimeCond`); layanan sinogram NAFNet-48 berjalan terpisah pada `sinogram-model-server/` (`:8020`, `GPU_MEM_MIB=3000`).
+
+Layanan inferensi FastAPI untuk model deep learning tomografi CT pada node edge GPU ASUS TUF F15. Seluruh rute/konfigurasi asisten LLM/Ollama telah dihapus agar VRAM GPU sepenuhnya didedikasikan untuk inferensi CT.
 
 ## Struktur
 

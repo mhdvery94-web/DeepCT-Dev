@@ -1,113 +1,36 @@
-# Arsitektur aplikasi
+# Arsitektur Aplikasi DeepCT (Aktual 1 Januari 2027)
 
-Aplikasi BRIN untuk interpolasi frame Neutron CT. Researcher menjalankan
-**prediksi saja**; admin Next.js mengelola sistem dan memantau antrean.
-Training bukan fitur aplikasi. LLM masih rancangan:
-lihat [LLM_DESIGN.md](LLM_DESIGN.md).
+Platform BRIN berbasis arsitektur **Hybrid Cloud-NAS** untuk dua tugas tomografi komputasi (CT):
+1. **`frame_interpolation` (Neutron CT):** interpolasi proyeksi 2-ke-1 memakai **STU-Net** (`STUNet_2to1_TimeCond`, TensorFlow, port `:8000`).
+2. **`sinogram_restoration` (Gamma CT):** pemulihan baris hilang pada sinogram memakai **NAFNet-48 Variasi** (`nafnet48-sinogram`, PyTorch, port `:8020`, mendukung `scan_type`: `auto`, `180`, `360`).
 
-## Komponen
+Researcher menjalankan **prediksi saja**; administrator mengelola model, pengguna, antrean, dan penyimpanan. Fitur *managed training* dan asisten LLM/Ollama telah dihapus penuh.
 
-| Komponen | Tanggung jawab |
+## Komponen Produksi Aktual
+
+| Komponen | Lokasi & Peran |
 |---|---|
-| `fe_web/` | Next.js 16.4, landing page, artikel, login, portal admin/user |
-| `fe/` | Flutter, web dan aplikasi perangkat |
-| `be/` | Laravel 12, Sanctum, MySQL 8, Octane/RoadRunner, antrean dan storage |
-| `script-api-deepct.py` | FastAPI inference worker di host GPU/Kaggle/Colab |
-| `docs/` | Kontrak, pengoperasian, pengembangan dan checkpoint |
+| **Gerbang Publik (Cloud)** | **Cloudflare Tunnel** (`deepct-ai.com`, `api.deepct-ai.com`) → `cloudflared` → **Caddy `:8088`** di Raspberry Pi 5. Citra riset TIFF tidak disimpan di cloud publik. **Vercel dan ngrok sudah dinonaktifkan penuh.** |
+| **`fe_web/`** | **Next.js `16.5.3`** (React/TypeScript, 26 rute, `0 vulnerabilities`), berjalan mandiri di Raspberry Pi 5 (`/var/www/deepct-web`, systemd `deepct-web.service`), menghubungi backend lewat BFF `/api/backend/*` (cookie HTTP-only). |
+| **`fe/`** | **Flutter Android** (saat ini **`v2.0.0+22`**, 61,7 MB), berkomunikasi lewat HTTPS + Bearer Token Sanctum (`https://api.deepct-ai.com/api`), diunduh otomatis dari portal web (`/api/mobile-app/latest`) atau GitHub Release `latest`. |
+| **`be/`** | **Laravel 12** (PHP 8.2, Octane/RoadRunner, MariaDB 10.11, queue/cache/session driver `database` tanpa Redis), berjalan via PM2 (`deepct-app` & `deepct-reverb`) di Raspberry Pi 5 (`/var/www/deepct-ai`). |
+| **NAS Lokal (SMB3)** | **Samba `4.17.12-Debian`** (`smbd.service`, protokol minimum SMB3) share `[deepct-nas]` (*read-only*, terautentikasi, `veto files = /avatars/temp/`, khusus LAN/Ethernet/NetBird, baca nyata **291,5 MB/s**) di atas NVMe 1 TB Raspberry Pi 5 (`/var/www/deepct-ai/storage/app/private`, sentinel `.deepct-nas-sentinel`). |
+| **`deepct-model-server/`** | Gateway FastAPI + TensorFlow STU-Net (`tomography-ai.service`, port `:8000`) di **ASUS TUF F15 (GPU produksi NVIDIA RTX 4060 8 GB)**. e-GPU RTX 5070 Ti tidak lagi digunakan dalam operasi harian. |
+| **`sinogram-model-server/`** | Layanan FastAPI + PyTorch NAFNet-48 (`sinogram-model-server.service`, port `:8020`, `GPU_MEM_MIB=3000`) di **ASUS TUF F15 (RTX 4060 8 GB)**, terpisah proses dari TensorFlow. |
 
-Produksi: website di Vercel; API/queue/database di Raspberry Pi. Worker GPU
-terpisah. Pi tidak memuat bobot model. Next.js menghubungi API melalui BFF
-`/api/backend/*`; token Sanctum disimpan dalam cookie HTTP-only di server.
-Flutter menggunakan bearer token dan URL API yang diberikan saat build.
+## Jalur Komunikasi Privat (Raspberry Pi 5 ↔ ASUS TUF F15)
+Raspberry Pi 5 menghubungi simpul GPU ASUS TUF tanpa membuka port GPU ke internet melalui urutan *fallback* di `WorkerRequest`:
+1. Ethernet langsung (`10.10.10.1` ↔ `10.10.10.2`)
+2. Wi-Fi LAN (`192.168.1.x`)
+3. VPN Mesh NetBird / WireGuard (`100.85.210.125` ↔ `100.85.94.74`)
 
-## Alur prediksi
+## Alur Prediksi Multi-Model
+Kolom `task` pada tabel `models` dan `analysis_records` menentukan alur pemrosesan:
+- **Interpolasi Frame CT (`frame_interpolation`):** pengguna mengunggah ZIP atau TIFF 16-bit bernomor (potongan 32 MiB) → API memvalidasi & mengekstrak pratinjau (`uploaded`) → pengguna menekan *Start* (`pending` → `processing`) → worker queue memanggil STU-Net secara rekursif di `t = 0,5`, mencatat `frame_provenance` (`generation` dan `synthetic_parents`) serta metrik validasi *hold-out* (MAE, RMSE, PSNR, SSIM bila frame tengah asli tersedia) → `completed`.
+- **Pemulihan Sinogram Gamma CT (`sinogram_restoration`):** pengguna memilih model NAFNet-48 dan jenis pemindaian (`auto`, `180`, atau `360`) → mengunggah satu atau banyak TIFF 16-bit → layanan `:8020` mendeteksi baris hilang, menangani polaritas & pemindaian 180°/360° (`app/orientation.py`), menolak celah >30% tinggi (`422 gap_too_wide`), menandai celah 15–30% sebagai `warning`, dan mengembalikan TIFF 16-bit + header `X-Sinogram-Info`.
 
-1. Pengguna memilih model tersedia dan mengunggah ZIP atau banyak TIFF bernomor.
-   Next.js merakit TIFF menjadi ZIP tanpa mengubah data frame, memakai pembacaan
-   terbatas per potongan; identitas arsip konsisten untuk melanjutkan upload.
-2. API memeriksa kepemilikan, ukuran, ruang disk, nama frame dan isi arsip.
-3. Frame diekstrak untuk preview otomatis; upload selesai berstatus `uploaded`.
-4. Pengguna menekan Start; job berubah `pending` lalu `processing`.
-5. Queue memanggil worker, merekam provenance dan metrik validasi yang tersedia.
-6. Job menjadi `completed` atau `failed`; Next.js memantau status aktif setiap
-   tiga detik dan menampilkan preview hasil, slider, playback dan unduhan signed.
-
-Interpolasi rekursif selalu t=0.5. Untuk frame 1 dan 7, frame 4 dihasilkan dahulu.
-`frame_provenance` mencatat batas dan generasi frame; `rerun_of_id` tetap tersedia
-di API lama. Tombol compare model di Next.js telah dihapus. Jangan menampilkan angka confidence sebagai probabilitas
-akurasi jika model/API tidak menghasilkannya.
-
-Validasi hold-out memakai frame tengah asli bila tersedia. Metrik otomatis
-meliputi MAE/RMSE/PSNR; SSIM tidak boleh diklaim tersedia bila tidak tercatat.
-Eksperimen terdahulu menunjukkan error meningkat bila batasnya juga sintetis;
-generation/provenance harus ikut dibaca. Build dan smoke API tidak membuktikan
-kelayakan ilmiah model: UAT terhadap worker GPU nyata masih diperlukan.
-
-## Data dan akses
-
-Data aplikasi meliputi akun, access request, registry inference, prediksi,
-aktivitas, pesan dukungan, berita, notifikasi, token dan antrean Laravel.
-Researcher hanya mengakses prediksinya; admin memiliki route pengelolaan.
-Akun nonaktif ditolak. Akun dengan password terbitan wajib menggantinya sebelum
-memakai portal; profil/password/logout tetap tersedia untuk menyelesaikan proses.
-Request access Next.js menyimpan telepon dan menyalinnya ke akun saat disetujui.
-Reset publik memerlukan email dan telepon yang cocok pada akun aktif yang sama;
-pencocokan tidak membuktikan kepemilikan. Admin memverifikasi sebelum reset,
-dan permintaan publik tidak mengubah password atau mencabut sesi.
-
-Worker token terenkripsi, tidak dikirim ke klien; worker memeriksa
-`WORKER_TOKEN`. TLS mengikuti konfigurasi model. Next.js menyediakan registrasi
-model manual; UI impor katalog dihapus. API sinkronisasi lama tetap tersedia
-untuk klien lain dan mempertahankan secret serta sakelar admin.
-
-## Storage dan fitur yang dipensiunkan
-
-Retensi menghapus file prediksi setelah masa berlakunya, mempertahankan rekaman
-dan evidence. Disk management hanya membersihkan data aplikasi yang memenuhi
-syarat; pekerjaan aktif dilindungi. StorageGuard memeriksa headroom dan sentinel
-mount bila dikonfigurasi.
-Cleanup Next.js menampilkan scope, pemilik/dataset dan konfirmasi sebelum aksi.
-File input/result/cache job selesai dapat dihapus; history, evidence, database,
-berita, backup dan berkas di luar storage prediksi/temporary dipertahankan.
-
-Migrasi `2026_10_09_010000_remove_managed_training` menghapus empat tabel
-training, trainer models, kolom kind dan aktivitas lama. Migrasi historis
-dipertahankan agar upgrade database lama bekerja. Pemulihan membutuhkan backup
-sebelum migrasi dan kode rilis sebelumnya; perintah cleanup hanya menyasar
-direktori/sesi upload fitur lama. Detail operasi: [OPERATIONS.md](OPERATIONS.md).
-
-## Antarmuka
-
-Section landing mengikuti tinggi viewport/header; portal memakai main area
-yang dapat digulir. Web memiliki kontrol bersudut lembut, fokus terlihat dan
-dukungan reduced motion. Flutter mempertahankan temanya.
-Editor berita mengatur teks/publikasi; Manage media menyediakan kartu gambar
-dan video terpisah dengan preview serta upload/hapus masing-masing.
-Aset aktif tersimpan di `fe_web/public/assets/` dan `fe/assets/`.
-
-## Integrasi assistant dan registry model
-
-Assistant eksperimental menyimpan conversation/message/request milik akun dan
-menjalankan generation pada connection/queue `llm` terpisah dari CT. Jawaban
-provider dan evidence CT otoritatif ditampilkan terpisah. Role admin tidak
-melewati kepemilikan conversation. Akun nonaktif ditolak segera; request gagal
-provider tidak menghasilkan jawaban buatan. Pagination pesan lama mempertahankan
-posisi baca pada viewport web. Fitur tetap nonaktif secara default karena gate
-kualitas candidate Pi belum lulus; kontrak detail ada di
-[AI_ASSISTANT_API.md](AI_ASSISTANT_API.md).
-
-Upload model admin memakai Laravel hanya untuk manifest/control/status. Byte
-langsung menuju TUF dengan capability sesi, tanpa cookie atau bearer Laravel.
-Resume memerlukan pemilihan ulang file dan SHA256 yang sama, offset durable,
-dan kapabilitas baru. Validasi, uji runtime, publikasi immutable nonaktif, serta
-aktivasi adalah tahap terpisah. Uji child mempertahankan strict GPU placement,
-memanggil model dengan tensor langsung (tanpa dataset CPU dari `predict`), dan
-menolak output/bobot pada CPU. Error inference publik tetap generik; diagnostic
-internal hanya mencatat identitas tersanitasi dan kategori exception.
-
-Harness opt-in [be/tests/Acceptance](../be/tests/Acceptance/README.md) memakai
-database/key/storage/akun sintetis terisolasi serta HTTP Laravel, Next BFF,
-worker, dan antrean nyata. Eksekusi model dan provider diganti fixture CPU/HTTP;
-hasilnya membuktikan integrasi, bukan mutu scientific, performa GPU, keamanan
-arbitrary model upload, atau kesiapan ingress produksi. Satu process worker
-tetap batas deployment lock registry/upload.
+## Data, Keamanan, & Storage
+- Autentikasi memakai Laravel Sanctum; akun nonaktif ditolak; akun baru dengan kata sandi bawaan wajib mengganti kata sandi sebelum memakai portal.
+- Token worker (`WORKER_TOKEN` / `API_AUTH_TOKEN`) terenkripsi di basis data dan tidak pernah dikirim ke klien.
+- Retensi otomatis membersihkan berkas prediksi kedaluwarsa sambil mempertahankan metadata, bukti (*evidence*), basis data, berita, dan pekerjaan aktif. `StorageGuard` memeriksa *headroom* disk dan berkas sentinel `.deepct-nas-sentinel`.
+- Workstation rekonstruksi 3D di jaringan internal dapat mengambil langsung arsip 16-bit lewat Samba SMB3 `[deepct-nas]` (*read-only*) tanpa membebani Cloudflare Tunnel.
