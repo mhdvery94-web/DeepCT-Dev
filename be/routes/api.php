@@ -17,6 +17,7 @@ use App\Http\Controllers\API\StorageController;
 use App\Http\Controllers\API\PredictionUploadController;
 use App\Http\Controllers\API\UserController;
 use App\Http\Controllers\API\ModelController;
+use App\Http\Controllers\API\ModelUploadController;
 use App\Http\Controllers\API\UserActivityController;
 
 /*
@@ -29,17 +30,17 @@ use App\Http\Controllers\API\UserActivityController;
 // Rate limited to 5 attempts per minute per IP (PRD NFR-AUTH-005) to block
 // credential brute-forcing.
 Route::post('/login', [AuthController::class, 'login'])
-    ->middleware('throttle:5,1')
+    ->middleware('throttle:5,1,login:')
     ->name('api.login');
 
 // Requests for an account, from the public landing page. Rate limited the
 // same way login is: it is the other unauthenticated write path.
 Route::post('/access-requests', [AccessRequestController::class, 'store'])
-    ->middleware('throttle:5,1')
+    ->middleware('throttle:5,1,register:')
     ->name('api.access-requests.store');
 
 Route::post('/password-reset-requests', [PasswordResetRequestController::class, 'store'])
-    ->middleware('throttle:5,10')
+    ->middleware('throttle:5,10,recovery:')
     ->name('api.password-reset-requests.store');
 
 // General support from people who cannot sign in. Account-matched password
@@ -51,7 +52,7 @@ Route::post('/password-reset-requests', [PasswordResetRequestController::class, 
 // attempts" and had no way to tell it apart from a broken button. A ten-minute
 // window still bounds abuse, and forgives a real person within one coffee.
 Route::post('/messages/public', [MessageController::class, 'storePublic'])
-    ->middleware('throttle:5,10')
+    ->middleware('throttle:5,10,support:')
     ->name('api.messages.public');
 
 // Research news for the landing page slideshow. Read-only and published-only;
@@ -80,6 +81,9 @@ Route::get('/realtime/config', function () {
         ],
     ]);
 })->name('api.realtime.config');
+
+// The short-lived grant identifies the signed-in administrator who opened the upload.
+Route::put('/model-upload-bytes/{id}', [ModelUploadController::class, 'bytes'])->whereNumber('id')->name('api.model-upload-bytes');
 
 Route::get('/downloads/predictions/{id}/{kind}', [AnalysisController::class, 'signedDownload'])->whereIn('kind', ['results', 'complete'])->middleware('signed:relative')->name('api.downloads.predictions');
 
@@ -141,7 +145,7 @@ Route::middleware(['auth:sanctum', 'account.access'])->group(function () {
         Route::post('/users/{id}/avatar', [AvatarController::class, 'updateFor'])->name('api.admin.users.avatar.update');
         Route::delete('/users/{id}/avatar', [AvatarController::class, 'destroyFor'])->name('api.admin.users.avatar.destroy');
         
-        $uploads = \App\Http\Controllers\API\ModelUploadController::class;
+        $uploads = ModelUploadController::class;
         Route::get('/model-uploads', [$uploads, 'index']);
         Route::post('/model-uploads', [$uploads, 'store']);
         Route::post('/model-uploads/sync', [$uploads, 'sync']);

@@ -37,6 +37,8 @@ return [
 
     'ai_model_server' => [
         'base_url' => env('AI_MODEL_SERVER_BASE_URL'),
+        'credentials' => env('AI_WORKER_CREDENTIALS') === null ? null
+            : json_decode(env('AI_WORKER_CREDENTIALS'), true, flags: JSON_THROW_ON_ERROR),
         'fallback_base_urls' => array_values(array_filter(array_map(
             'trim',
             explode(',', (string) env('AI_MODEL_SERVER_FALLBACK_BASE_URLS', ''))

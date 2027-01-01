@@ -82,7 +82,7 @@ class ModelController extends Controller
             'file_path' => 'nullable|string|max:255',
             // Sent to the worker as `Authorization: Bearer`. Write-only: it
             // goes in here and is never returned by any endpoint.
-            'auth_token' => 'nullable|string|max:500',
+            'auth_token' => config('services.ai_model_server.credentials') === null ? 'nullable|string|max:500' : 'prohibited',
             'verify_tls' => 'nullable|boolean',
         ]);
 
@@ -150,7 +150,7 @@ class ModelController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'base_url' => 'nullable|url|max:500',
-            'auth_token' => 'nullable|string|max:500',
+            'auth_token' => config('services.ai_model_server.credentials') === null ? 'nullable|string|max:500' : 'prohibited',
             'verify_tls' => 'nullable|boolean',
         ]);
 
@@ -241,7 +241,7 @@ class ModelController extends Controller
             // it. Those are different intentions and a form that cannot tell
             // them apart would wipe the credential every time somebody fixed
             // a typo in the description.
-            'auth_token' => 'sometimes|nullable|string|max:500',
+            'auth_token' => config('services.ai_model_server.credentials') === null ? 'sometimes|nullable|string|max:500' : 'prohibited',
             'verify_tls' => 'sometimes|boolean',
         ]);
 

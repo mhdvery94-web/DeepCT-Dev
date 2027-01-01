@@ -98,6 +98,34 @@ class ModelUploadController extends Controller
         return response()->json(['success' => true, 'data' => $this->uploads->action($upload, $action)]);
     }
 
+    public function bytes(Request $request, int $id)
+    {
+        $token = $request->bearerToken();
+        abort_unless(is_string($token) && strlen($token) === 64, 401);
+        $grant = Cache::get('model_upload:grant:'.hash('sha256', $token));
+        abort_unless($grant && (int) $grant['id'] === $id, 403);
+        $owner = \App\Models\User::find($grant['owner']);
+        abort_unless($owner && $owner->role === 'admin' && $owner->is_active && ! $owner->must_change_password, 403);
+        abort_unless($grant['session'] && $owner->tokens()->whereKey($grant['session'])
+            ->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at', '>', now()))->exists(), 403);
+        $upload = ModelUpload::where('user_id', $owner->id)->findOrFail($id);
+        $offset = filter_var($request->header('Upload-Offset'), FILTER_VALIDATE_INT);
+        abort_unless($offset !== false && $offset >= 0, 422);
+        abort_unless($request->header('Content-Type') === 'application/octet-stream', 415);
+        $bytes = stream_get_contents($request->getContent(true), 4194305);
+        abort_if($bytes === false || $bytes === '', 422);
+        abort_if(strlen($bytes) > 4194304 || $offset + strlen($bytes) > $upload->manifest['size_bytes'], 413);
+        $config = $this->uploads->configuration();
+        $response = \Illuminate\Support\Facades\Http::withToken(decrypt($grant['token']))
+            ->withoutRedirecting()->timeout(60)->withHeaders(['Upload-Offset' => (string) $offset])
+            ->withBody($bytes, 'application/octet-stream')
+            ->put(rtrim($config['internal_url'], '/').'/uploads/'.$upload->tuf_id);
+        abort_unless($response->successful(), $response->clientError() ? $response->status() : 502);
+        abort_unless($response->json('offset') === $offset + strlen($bytes), 502);
+        Cache::forget("model_upload:show:{$id}");
+        return response()->json(['offset' => $response->json('offset')]);
+    }
+
     public function sync()
     {
         return response()->json(['success' => true, 'data' => $this->uploads->synchronize()]);

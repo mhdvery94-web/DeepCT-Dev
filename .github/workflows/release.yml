@@ -389,6 +389,8 @@ jobs:
           pm2 startOrReload deploy/pm2/ecosystem.config.cjs \
             --only deepct-app --update-env
 
+          php artisan reverb:restart
+
           # ngrok is retired (replaced by Cloudflare Tunnel + Caddy :8088).
           # Ensure no legacy PM2 ngrok process lingers after deploy.
           if pm2 describe deepct-ngrok >/dev/null 2>&1; then

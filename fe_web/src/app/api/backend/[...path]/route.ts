@@ -26,6 +26,7 @@ const RESPONSE_HEADERS = [
   "content-range",
   "content-type",
   "etag",
+  "retry-after",
   "last-modified",
   "x-checksum-md5",
 ];
@@ -49,7 +50,6 @@ async function handler(
 
   const headers = new Headers();
   headers.set("accept", "application/json");
-  headers.set("ngrok-skip-browser-warning", "true");
   for (const name of REQUEST_HEADERS) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);

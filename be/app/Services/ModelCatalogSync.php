@@ -37,7 +37,8 @@ class ModelCatalogSync
             fn (Model $model) => [$model->id => $model->availability_transition]
         )->all() : [];
         $client = $this->workerRequest
-            ->forServer($authToken, $verifyTls, self::TIMEOUT_SECONDS)
+            ->forServer($managed || config('services.ai_model_server.credentials') === null
+                ? $authToken : WorkerRequest::configuredToken($baseUrl), $verifyTls, self::TIMEOUT_SECONDS)
             ->acceptJson();
 
         try {
@@ -175,7 +176,7 @@ class ModelCatalogSync
                         'current_jobs_count' => 0,
                         'total_predictions' => 0,
                         'deployed_at' => now(),
-                        'auth_token' => $authToken,
+                        'auth_token' => config('services.ai_model_server.credentials') === null ? $authToken : null,
                         'verify_tls' => $verifyTls,
                     ]);
                 }

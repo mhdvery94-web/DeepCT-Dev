@@ -80,4 +80,21 @@ class PasswordResetRequestTest extends TestCase
         for ($i = 0; $i < 5; $i++) $this->postJson('/api/password-reset-requests', $payload)->assertCreated();
         $this->postJson('/api/password-reset-requests', $payload)->assertStatus(429);
     }
+    public function test_public_auth_routes_have_independent_cooldowns(): void
+    {
+        $routes = ['/api/login' => 60, '/api/access-requests' => 60, '/api/password-reset-requests' => 600];
+        foreach ($routes as $path => $seconds) {
+            for ($i = 0; $i < 5; $i++) {
+                $this->postJson($path)->assertUnprocessable();
+            }
+            $response = $this->postJson($path)->assertTooManyRequests();
+            $this->assertGreaterThan($seconds - 5, (int) $response->headers->get('Retry-After'));
+        }
+        $this->travel(61)->seconds();
+        $this->postJson('/api/login')->assertUnprocessable();
+        $this->postJson('/api/access-requests')->assertUnprocessable();
+        $this->postJson('/api/password-reset-requests')->assertTooManyRequests();
+        $this->travel(540)->seconds();
+        $this->postJson('/api/password-reset-requests')->assertUnprocessable();
+    }
 }

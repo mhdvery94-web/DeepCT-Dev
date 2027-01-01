@@ -10,13 +10,10 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use Illuminate\Support\Str;
 
 class UserController extends Controller
 {
-    /**
-     * Default password for new users
-     */
-    const DEFAULT_PASSWORD = 'user12345678';
 
     /**
      * Display a listing of users with pagination
@@ -100,7 +97,7 @@ class UserController extends Controller
         );
 
         // Use provided password or default
-        $password = $request->input('password', self::DEFAULT_PASSWORD);
+        $password = $request->input('password') ?? Str::password(20);
         $isDefault = $request->input('password') === null;
 
         $user = User::create([
@@ -112,9 +109,6 @@ class UserController extends Controller
             'email' => $request->email,
             'role' => $request->role,
             'password' => Hash::make($password),
-            // An account sitting on the published default is effectively
-            // public. The platform is the only thing that can insist the
-            // researcher picks their own, so it does.
             'must_change_password' => $isDefault,
             'is_active' => true,
         ]);
@@ -136,7 +130,7 @@ class UserController extends Controller
             'success' => true,
             'message' => 'User created successfully',
             'data' => $user,
-            'default_password' => $request->input('password') ? null : self::DEFAULT_PASSWORD,
+            'default_password' => $isDefault ? $password : null,
         ], 201);
     }
 
@@ -339,7 +333,8 @@ class UserController extends Controller
     {
         $user = User::findOrFail($id);
 
-        $user->password = Hash::make(self::DEFAULT_PASSWORD);
+        $temporaryPassword = Str::password(20);
+        $user->password = Hash::make($temporaryPassword);
         // Back on the default, so the same rule applies again: the researcher
         // must choose a new one before reaching the console.
         $user->must_change_password = true;
@@ -364,7 +359,7 @@ class UserController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Password reset to default successfully',
-            'default_password' => self::DEFAULT_PASSWORD,
+            'default_password' => $temporaryPassword,
         ]);
     }
 }

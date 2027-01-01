@@ -16,6 +16,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public readonly status: number,
+    public readonly retryAfter: string | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -88,7 +89,6 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
-  headers.set("ngrok-skip-browser-warning", "true");
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const response = await fetch(apiUrl(path), {
@@ -101,6 +101,7 @@ export async function apiRequest<T>(
     throw new ApiError(
       firstApiMessage(payload, "Laravel API tidak dapat memproses permintaan."),
       response.status,
+      response.headers.get("retry-after"),
     );
   }
 

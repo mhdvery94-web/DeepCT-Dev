@@ -74,6 +74,10 @@ class Model extends EloquentModel
         // The raw attribute, not the accessor: decrypting on every
         // serialisation of every model in the registry would be work done for
         // an answer that is only ever "yes" or "no".
+        if (config('services.ai_model_server.credentials') !== null) {
+            return filled($this->managed_model_id ? config('model_uploads.inference_token')
+                : \App\Services\WorkerRequest::configuredToken($this->predictionUrl()));
+        }
         return filled($this->attributes['auth_token'] ?? null);
     }
 

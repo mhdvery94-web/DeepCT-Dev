@@ -7,6 +7,7 @@ use App\Models\ModelUpload;
 use App\Models\User;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
@@ -16,12 +17,15 @@ class ModelUploads
     public function configuration(): array
     {
         $config = config('model_uploads');
-        foreach (['internal_url', 'public_url', 'management_token', 'inference_token'] as $key) {
+        foreach (['internal_url', 'management_token', 'inference_token'] as $key) {
             abort_unless(is_string($config[$key]) && $config[$key] !== '', 503, 'Model upload service is not configured.');
         }
         foreach (['internal_url', 'public_url'] as $key) {
+            if ($key === 'public_url' && empty($config[$key])) {
+                continue;
+            }
             $parts = parse_url($config[$key]);
-            abort_unless($parts && isset($parts['host']) && ! isset($parts['user'], $parts['pass'])
+            abort_unless($parts && isset($parts['host']) && ! isset($parts['user']) && ! isset($parts['pass'])
                 && ! isset($parts['query']) && ! isset($parts['fragment'])
                 && in_array($parts['scheme'] ?? '', $key === 'public_url' ? ['https'] : ['http', 'https']), 503, 'Invalid worker configuration.');
             abort_if($key === 'internal_url' && ! empty($parts['path']) && $parts['path'] !== '/', 503, 'Internal worker URL must be root-only.');
@@ -86,9 +90,21 @@ class ModelUploads
     {
         abort_unless(($data['id'] ?? null) === $upload->tuf_id && ($data['manifest'] ?? null) == $upload->manifest, 502, 'Worker session identity mismatch.');
         $upload->update(['state' => $data['state']]);
-        $safe = array_intersect_key($data, array_flip(['manifest', 'offset', 'state', 'published', 'compatibility', 'expires_at', 'token', 'operation', 'last_error']));
+        $safe = array_intersect_key($data, array_flip(['manifest', 'offset', 'state', 'published', 'compatibility', 'expires_at', 'operation', 'last_error']));
 
-        return $safe + ['id' => $upload->id, 'upload_url' => rtrim($this->configuration()['public_url'], '/').'/uploads/'.$upload->tuf_id];
+        if (filled($data['token'] ?? null)) {
+            $grant = Str::random(64);
+            $ttl = min(900, (int) ($data['expires_at'] ?? 0) - time());
+            abort_if($ttl <= 0, 409, 'Renew the upload session.');
+            Cache::put('model_upload:grant:'.hash('sha256', $grant), [
+                'id' => $upload->id, 'owner' => $upload->user_id,
+                'token' => encrypt($data['token']),
+                'session' => request()->user()?->currentAccessToken()?->getKey(),
+            ], $ttl);
+            $safe['token'] = $grant;
+        }
+        return $safe + ['id' => $upload->id, 'upload_url' => rtrim(config('app.url'), '/')
+            .route('api.model-upload-bytes', ['id' => $upload->id], false)];
     }
 
     public function synchronize(): array

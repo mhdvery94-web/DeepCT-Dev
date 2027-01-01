@@ -41,7 +41,10 @@ export async function POST(request: Request) {
     const payload = await apiRequest<LoginPayload>("/login", {
       method: "POST",
       cache: "no-store",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(request.headers.get("x-forwarded-for") ? { "x-forwarded-for": request.headers.get("x-forwarded-for")! } : {}),
+      },
       body: JSON.stringify({ email: email.trim(), password }),
     });
 
@@ -71,6 +74,7 @@ export async function POST(request: Request) {
         ? error.message
         : "Server autentikasi sedang tidak dapat dihubungi.";
 
-    return NextResponse.json({ success: false, message }, { status });
+    const headers = error instanceof ApiError && error.retryAfter ? { "Retry-After": error.retryAfter } : undefined;
+    return NextResponse.json({ success: false, message }, { status, headers });
   }
 }

@@ -34,15 +34,23 @@ class ModelUploadTest extends TestCase
             'model_uploads.management_token' => 'management-secret', 'model_uploads.inference_token' => 'inference-secret']);
         $manifest = $this->manifest();
         $uuid = '11111111-1111-4111-8111-111111111111';
-        Http::fake(['*' => Http::response(['id' => $uuid, 'token' => 'scoped', 'expires_at' => time() + 900,
+        Http::fake(['https://tuf.internal/management/*' => Http::response(['id' => $uuid, 'token' => 'scoped', 'expires_at' => time() + 900,
             'manifest' => $manifest, 'offset' => 0, 'state' => 'uploading', 'published' => false])]);
         $this->apiAs(null)->postJson('/api/admin/model-uploads', $manifest)->assertUnauthorized();
         [$owner, $token] = $this->admin();
         $response = $this->apiAs($token)->postJson('/api/admin/model-uploads', $manifest)->assertCreated();
         $id = $response->json('data.id');
-        $response->assertJsonPath('data.upload_url', 'https://tuf.example/models-ingress/uploads/'.$uuid);
+        $response->assertJsonPath('data.upload_url', rtrim(config('app.url'), '/').'/api/model-upload-bytes/'.$id);
+        $grant = $response->json('data.token');
+        $this->assertSame(64, strlen($grant));
+        $this->assertStringNotContainsString('scoped', $response->getContent());
         $this->assertStringNotContainsString('management-secret', $response->getContent());
         Http::assertSent(fn ($r) => $r->url() === 'https://tuf.internal/management/uploads' && $r->hasHeader('Authorization', 'Bearer management-secret'));
+        Http::fake(['https://tuf.internal/uploads/'.$uuid => Http::response(['offset' => 3])]);
+        $this->call('PUT', '/api/model-upload-bytes/'.$id, [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer '.$grant,
+            'HTTP_UPLOAD_OFFSET' => '0', 'CONTENT_TYPE' => 'application/octet-stream',
+        ], 'abc')->assertOk()->assertJsonPath('offset', 3);
         [, $other] = $this->admin();
         $this->apiAs($other)->getJson('/api/admin/model-uploads/'.$id)->assertNotFound();
         $owner->update(['role' => 'user']);
@@ -138,5 +146,15 @@ class ModelUploadTest extends TestCase
         $this->assertTrue($model->fresh()->is_active);
         $this->assertNull($alias->fresh()->managed_model_id);
         $this->assertSame('Historical alias', $alias->fresh()->name);
+    }
+    public function test_worker_client_uses_credentials_for_the_configured_origin(): void
+    {
+        $model = new Model(['endpoint_url' => 'https://gpu.test:8020/predict/example']);
+        config(['services.ai_model_server.credentials' => ['https://gpu.test:8020' => 'fixture-token']]);
+        Http::fake();
+        app(\App\Services\WorkerRequest::class)->for($model, 5)->get($model->predictionUrl());
+        Http::assertSent(fn ($r) => $r->hasHeader('Authorization', 'Bearer fixture-token'));
+        $this->assertTrue($model->has_auth_token);
+        $this->assertNull(\App\Services\WorkerRequest::configuredToken('https://gpu.test:8021/predict/example'));
     }
 }

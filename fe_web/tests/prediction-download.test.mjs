@@ -87,6 +87,14 @@ test('client shares worker startup across concurrent downloads and handles chann
   const serviceWorker = {controller:null,register:async () => {registrations++;setTimeout(()=>{assert.equal(clicks,0,'must await page control before anchor click');serviceWorker.controller=active;for(const changed of changes)changed();},10);return {active};},ready:Promise.resolve(),addEventListener:(_,listener)=>changes.add(listener),removeEventListener:(_,listener)=>changes.delete(listener)};
   Object.defineProperty(globalThis, 'navigator', {configurable:true,value:{serviceWorker}});
   const frames=[];const targets=[];
+  async function completeTransfers() {
+    ports.forEach(port => port.postMessage({type:'complete'}));
+    const deadline = Date.now() + 5000;
+    while (frames.some(frame => !frame.removed) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+
   globalThis.document = {body:{append(){}},createElement:tag=>{const element={removed:false,click(){clicks++;targets.push(this.target);if(autoStart)setTimeout(()=>ports.forEach(port=>port.postMessage({type:'started'})),0);},remove(){this.removed=true;}};if(tag==='iframe')frames.push(element);return element;}};
   globalThis.fetch = async () => Response.json({success:true,data:{url:'https://api.test'+signed(),filename:'results_42.zip'}});
   try {
@@ -94,11 +102,11 @@ test('client shares worker startup across concurrent downloads and handles chann
     assert.equal(registrations,1); assert.equal(clicks,2);
     assert.equal(new Set(targets).size,2,'each concurrent navigation has its own target');
     assert.equal(frames.filter(frame=>!frame.removed).length,2,'started streams keep both targets');
-    ports.forEach(port=>port.postMessage({type:'complete'}));await new Promise(resolve=>setTimeout(resolve,10));
+    await completeTransfers();
     assert.equal(frames.filter(frame=>!frame.removed).length,0,'source completion removes targets');
     await Promise.all(Array.from({length:32},()=>startPredictionDownload('/api/backend/predictions/42/download/results')));
     await assert.rejects(startPredictionDownload('/api/backend/predictions/42/download/results'),/Too many active downloads/);
-    ports.forEach(port=>port.postMessage({type:'complete'}));await new Promise(resolve=>setTimeout(resolve,10));
+    await completeTransfers();
     assert.equal(frames.filter(frame=>!frame.removed).length,0);
     globalThis.fetch = async () => Response.json({success:true,data:{url:'bad',filename:'results_42.zip'}});
     await assert.rejects(startPredictionDownload('/api/backend/predictions/42/download/results'), /Rejected target/);

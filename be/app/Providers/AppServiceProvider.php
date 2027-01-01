@@ -11,7 +11,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->app->bind(\Laravel\Reverb\Protocols\Pusher\Server::class, \App\Services\ReverbServer::class);
     }
 
     /**

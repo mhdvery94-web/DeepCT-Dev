@@ -54,3 +54,11 @@ nvidia-smi --query-gpu=name,memory.used,memory.total,temperature.gpu --format=cs
 - **Route backend tidak sesuai kode terbaru:** jalankan `php artisan route:clear && php artisan route:cache && pm2 restart deepct-app` (tunggu antrean kosong dulu).
 - **Windows lokal PHPUnit berhenti mendadak:** jalankan dengan `php -d opcache.enable_cli=0 vendor/phpunit/phpunit/phpunit`.
 - **TUF freeze:** baca log kernel yang direkam di Raspberry Pi `/var/log/tuf-kernel.log`.
+
+## Konfigurasi kredensial worker dan akses browser
+
+Pada Raspi, `AI_WORKER_CREDENTIALS` di `.env` Laravel memetakan origin internal worker (skema, host, dan port, termasuk jalur cadangan yang disetujui) ke kredensial inferensi. Isi peta melalui akses administrasi server. Setelah perubahan konfigurasi, muat ulang cache konfigurasi Laravel dan proses Octane. Entri katalog menyimpan identitas model dan rute prediksinya. Worker terkelola memakai konfigurasi `TUF_INFERENCE_TOKEN`.
+
+Login dan pengajuan akun masing-masing mendapat lima permintaan per IP per menit. Pemulihan kata sandi mendapat lima per sepuluh menit. Laravel mengembalikan HTTP 429 dan `Retry-After` ketika kuota habis. Portal meneruskan header tersebut. Origin browser produksi untuk HTTP dan Reverb adalah `https://deepct-ai.com` dan `https://www.deepct-ai.com`. Klien Android memakai token Sanctum.
+
+Unggahan bobot terkelola memakai rute byte Laravel. Grant sementara terikat pada sesi dan pemilik unggahan. Laravel memeriksa status admin, ukuran potongan dan offset, lalu meneruskan byte ke worker melalui jaringan internal.

@@ -20,9 +20,6 @@ use Illuminate\Validation\Rule;
  */
 class AccessRequestController extends Controller
 {
-    /** Handed to accounts created from an approved request. */
-    private const DEFAULT_PASSWORD = 'user12345678';
-
     /**
      * POST /api/access-requests  (public)
      */
@@ -150,7 +147,8 @@ class AccessRequestController extends Controller
             'note' => 'nullable|string|max:1000',
         ]);
 
-        $outcome = \Illuminate\Support\Facades\DB::transaction(function () use ($request, $id, $validated) {
+        $temporaryPassword = \Illuminate\Support\Str::password(20);
+        $outcome = \Illuminate\Support\Facades\DB::transaction(function () use ($request, $id, $validated, $temporaryPassword) {
             $accessRequest = AccessRequest::lockForUpdate()->findOrFail($id);
 
             if (!$accessRequest->isPending()) {
@@ -168,7 +166,7 @@ class AccessRequestController extends Controller
                 'email' => $accessRequest->email,
                 'phone' => $accessRequest->phone,
                 'institution' => $accessRequest->institution,
-                'password' => Hash::make(self::DEFAULT_PASSWORD),
+                'password' => Hash::make($temporaryPassword),
                 'must_change_password' => true,
                 'role' => $validated['role'] ?? 'user',
                 'is_active' => true,
@@ -229,7 +227,7 @@ class AccessRequestController extends Controller
                 ],
                 // Shown once so the admin can pass it on; it is not stored
                 // anywhere in readable form.
-                'default_password' => self::DEFAULT_PASSWORD,
+                'default_password' => $temporaryPassword,
             ],
         ]);
     }

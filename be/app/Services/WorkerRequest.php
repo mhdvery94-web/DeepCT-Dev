@@ -53,6 +53,18 @@ class WorkerRequest
     }
 
     /** Configure a server before any of its model rows exist locally. */
+    public static function configuredToken(?string $url): ?string
+    {
+        $parts = parse_url($url ?? '');
+        if (! isset($parts['scheme'], $parts['host'])) {
+            return null;
+        }
+        $origin = strtolower($parts['scheme'].'://'.$parts['host'])
+            .(isset($parts['port']) ? ':'.$parts['port'] : '');
+
+        return config('services.ai_model_server.credentials')[$origin] ?? null;
+    }
+
     public function forServer(
         ?string $authToken,
         bool $verifyTls,
@@ -175,7 +187,9 @@ class WorkerRequest
     {
         return $this->configureCredentials(
             $request,
-            $model?->auth_token,
+            config('services.ai_model_server.credentials') === null
+                ? $model?->auth_token
+                : ($model?->managed_model_id ? config('model_uploads.inference_token') : self::configuredToken($model?->predictionUrl())),
             (bool) $model?->verify_tls
         );
     }
@@ -186,7 +200,7 @@ class WorkerRequest
         bool $verifyTls
     ): PendingRequest
     {
-        $request = $request->withHeaders([
+        $request = $request->withoutRedirecting()->withHeaders([
             'ngrok-skip-browser-warning' => 'true',
         ]);
 
