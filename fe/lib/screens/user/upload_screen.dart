@@ -402,11 +402,15 @@ class _UploadScreenState extends State<UploadScreen> {
     );
   }
 
-  Future<void> _startAnalysis() async {
-    final prediction = _uploaded;
-    if (prediction == null || _starting) return;
+  /// Run [prediction]. The upload is kept when the server refuses, and offered
+  /// again with its own button.
+  Future<void> _startAnalysis(Prediction prediction) async {
+    if (_starting) return;
 
-    setState(() => _starting = true);
+    setState(() {
+      _starting = true;
+      _uploadError = null;
+    });
 
     try {
       await _service.start(
@@ -426,8 +430,10 @@ class _UploadScreenState extends State<UploadScreen> {
       if (!mounted) return;
       setState(() {
         _starting = false;
+        _uploaded = prediction;
         _uploadError = e.message;
       });
+      await _loadUploadedFrames(prediction.id);
     }
   }
 
@@ -532,12 +538,11 @@ class _UploadScreenState extends State<UploadScreen> {
         _fileName = null;
         _progress = 0;
         _pending = null;
-        _uploaded = uploaded;
-        _scanType = ScanType.auto;
       });
       await source.close();
 
-      await _loadUploadedFrames(uploaded.id);
+      // Choosing the model and the files was the whole question, so run it.
+      await _startAnalysis(uploaded);
     } on ApiException catch (e) {
       _stopUploadClock();
       if (!mounted) return;
@@ -567,8 +572,15 @@ class _UploadScreenState extends State<UploadScreen> {
   bool get _isResume =>
       _pending != null && _source?.length == _pending!.totalSize;
 
+  /// A resumed upload belongs to the model it was started for, not to the one
+  /// picked now.
+  bool get _asksScanType {
+    if (!_isResume) return _task.isSinogram;
+    return _models.any((m) => m.id == _pending!.modelId && m.task.isSinogram);
+  }
+
   bool get _canSubmit {
-    if (_uploading || _bundling || _source == null) return false;
+    if (_uploading || _starting || _bundling || _source == null) return false;
     if (_isResume) return true;
     return _selectedModel != null && _selectedModel!.isAvailable;
   }
@@ -811,6 +823,15 @@ class _UploadScreenState extends State<UploadScreen> {
               _RequirementsCard(task: _task),
               const SizedBox(height: 12),
               _buildFilePicker(context),
+              if (_asksScanType && _uploaded == null) ...[
+                const SizedBox(height: 16),
+                ScanTypePicker(
+                  value: _scanType,
+                  onChanged: _uploading || _starting
+                      ? null
+                      : (type) => setState(() => _scanType = type),
+                ),
+              ],
               const SizedBox(height: 20),
 
               if (_uploadError != null) ...[
@@ -865,17 +886,17 @@ class _UploadScreenState extends State<UploadScreen> {
                     icon: Icon(
                       _isResume
                           ? Icons.play_circle_outline_rounded
-                          : Icons.cloud_upload_outlined,
+                          : Icons.play_arrow_rounded,
                       size: 19,
                     ),
                     label: Text(
                       _uploading
                           ? tr('Sedang Mengunggah…', 'Uploading…')
-                          : (_isResume
-                                ? tr('Lanjutkan Unggahan', 'Resume Upload')
-                                : _task.isSinogram
-                                ? tr('Unggah Sinogram', 'Upload Sinograms')
-                                : tr('Unggah Dataset Citra', 'Upload Image Dataset')),
+                          : _starting
+                          ? tr('Memulai…', 'Starting…')
+                          : _isResume
+                          ? tr('Lanjutkan Unggahan', 'Resume Upload')
+                          : tr('Jalankan Prediksi', 'Run Prediction'),
                     ),
                     style: ElevatedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 17),
@@ -886,8 +907,8 @@ class _UploadScreenState extends State<UploadScreen> {
               const SizedBox(height: 12),
               Text(
                 tr(
-                  'Hasil prediksi otomatis dihapus setelah 24 jam. Unduh arsip hasil Anda sebelum batas waktu tersebut.',
-                  'Prediction outputs are automatically deleted after 24 hours. Download your archive before expiry.',
+                  'Berkas diunggah lalu prediksi langsung berjalan dengan model yang dipilih. Hasilnya otomatis dihapus setelah 24 jam, jadi unduh sebelum batas waktu tersebut.',
+                  'The files are uploaded and the prediction starts right away with the chosen model. Its output is deleted after 24 hours, so download it before then.',
                 ),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
@@ -1078,8 +1099,8 @@ class _UploadScreenState extends State<UploadScreen> {
           const SizedBox(height: 6),
           Text(
             tr(
-              'Dataset belum diproses di GPU. Anda dapat meninjau $nounId terlebih dahulu lalu tekan Mulai Prediksi.',
-              'Dataset has not started on GPU yet. Preview the $nounEn first, then tap Start Prediction.',
+              'Prediksinya belum berjalan. Berkas tidak perlu diunggah ulang, cukup tekan Jalankan Prediksi.',
+              'The prediction has not started. There is no need to upload again; just tap Run Prediction.',
             ),
             style: Theme.of(context).textTheme.bodySmall,
           ),
@@ -1108,9 +1129,11 @@ class _UploadScreenState extends State<UploadScreen> {
             children: [
               Expanded(
                 child: ScaleTapButton(
-                  onTap: _starting ? null : _startAnalysis,
+                  onTap: _starting ? null : () => _startAnalysis(prediction),
                   child: ElevatedButton.icon(
-                    onPressed: _starting ? null : _startAnalysis,
+                    onPressed: _starting
+                        ? null
+                        : () => _startAnalysis(prediction),
                     icon: _starting
                         ? const SizedBox(
                             width: 16,
@@ -1124,7 +1147,7 @@ class _UploadScreenState extends State<UploadScreen> {
                     label: Text(
                       _starting
                           ? tr('Memulai…', 'Starting…')
-                          : tr('Mulai Prediksi', 'Start Prediction'),
+                          : tr('Jalankan Prediksi', 'Run Prediction'),
                     ),
                   ),
                 ),

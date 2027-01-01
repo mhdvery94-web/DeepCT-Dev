@@ -13,13 +13,13 @@ Seluruh proses rilis aplikasi DeepCT berjalan otomatis melalui **GitHub Actions 
 
 ## Aturan Versi APK Android (`fe/pubspec.yaml`)
 
-Mulai 1 Januari 2027, versi dasar APK produksi adalah **`2.0.0+22`** (`versionName = 2.0.0`, `versionCode = 22`).
+Mulai 1 Januari 2027, versi APK produksi dimulai dari **`2.0.0+22`** (`versionName = 2.0.0`, `versionCode = 22`). Versi sekarang **`2.1.0+24`**.
 
 | Jenis Perubahan pada `fe/` | Contoh Kenaikan di `fe/pubspec.yaml` | Keterangan |
 |---|---|---|
-| Rilis dasar v2 (aktif saat ini) | `2.0.0+22` | Terverifikasi live di `deepct-ai.com/api/mobile-app/latest` & GitHub Release `latest` |
-| Perbaikan bug / *patch* | `2.0.1+23`, `2.0.2+24`, ... | Naikkan angka ketiga (`PATCH`) dan selalu tambah `+1` pada `versionCode` |
-| Tambah fitur / *minor* | `2.1.0+23`, `2.2.0+24`, ... | Naikkan angka kedua (`MINOR`), reset `PATCH` ke `0`, dan selalu tambah `+1` pada `versionCode` |
+| Rilis aktif saat ini | `2.1.0+24` | Terverifikasi live di `deepct-ai.com/api/mobile-app/latest` & GitHub Release `latest` |
+| Perbaikan bug / *patch* | `2.1.1+25`, `2.1.2+26`, ... | Naikkan angka ketiga (`PATCH`) dan selalu tambah `+1` pada `versionCode` |
+| Tambah fitur / *minor* | `2.2.0+25`, `2.3.0+26`, ... | Naikkan angka kedua (`MINOR`), reset `PATCH` ke `0`, dan selalu tambah `+1` pada `versionCode` |
 | Perubahan besar / *major* | `3.0.0+...` | Naikkan angka pertama (`MAJOR`), reset `MINOR.PATCH` ke `0.0`, dan selalu tambah `+1` pada `versionCode` |
 
 > **Aturan Keras Android:** Angka setelah tanda `+` (`versionCode`) **tidak boleh sama atau turun** pada rilis APK baru agar perangkat Android pengguna bisa memperbarui aplikasi langsung di atas versi sebelumnya tanpa menghapus instalasi lama.

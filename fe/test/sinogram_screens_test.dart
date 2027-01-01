@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart' show CancelToken;
+import 'package:file_picker/file_picker.dart';
+import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,9 +14,11 @@ import 'package:fe/models/prediction_frame.dart';
 import 'package:fe/screens/user/frame_gallery_screen.dart';
 import 'package:fe/screens/user/prediction_history_screen.dart';
 import 'package:fe/screens/user/upload_screen.dart';
+import 'package:fe/services/api_client.dart';
 import 'package:fe/services/me_service.dart';
 import 'package:fe/services/prediction_service.dart';
 import 'package:fe/services/upload_resume_store.dart';
+import 'package:fe/utils/archive_source.dart';
 import 'package:fe/widgets/model_status_strip.dart';
 
 const _models = [
@@ -82,6 +87,52 @@ class _FakePredictionService extends PredictionService {
   }
 }
 
+/// Hands the upload screen one sinogram, as if the researcher picked it.
+class _OneSinogram extends FilePickerPlatform {
+  @override
+  Future<FilePickerResult?> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    bool allowMultiple = false,
+    bool withData = false,
+    bool withReadStream = false,
+    bool lockParentWindow = false,
+    bool readSequential = false,
+    bool cancelUploadOnWindowBlur = true,
+  }) async => FilePickerResult([
+    PlatformFile(name: 'a.tif', size: 4, bytes: Uint8List(4)),
+  ]);
+}
+
+/// Takes the upload, and refuses to start it [refusals] times.
+class _FakeUploadService extends _FakePredictionService {
+  int refusals;
+  int? uploadedFor;
+
+  _FakeUploadService({this.refusals = 0});
+
+  @override
+  Future<Prediction> upload({
+    required ArchiveSource source,
+    required int modelId,
+    void Function(double progress)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    uploadedFor = modelId;
+    return Prediction.fromJson({..._row, 'status': 'uploaded'});
+  }
+
+  @override
+  Future<void> start(int id, {ScanType? scanType}) async {
+    if (refusals-- > 0) throw const ApiException('Model sedang offline.');
+    await super.start(id, scanType: scanType);
+  }
+}
+
 /// The history list with one sinogram upload nobody has started.
 class _FakeHistoryService extends _FakePredictionService {
   @override
@@ -139,6 +190,71 @@ void main() {
     expect(find.textContaining('dua frame bernomor'), findsNothing);
     expect(find.textContaining('64–256 piksel'), findsOneWidget);
     expect(find.textContaining('Pilih Sinogram'), findsWidgets);
+    await close(tester);
+  });
+
+  /// Pick the sinogram model, 180°, and one file, then press the one button.
+  Future<List<Prediction>> runOnce(
+    WidgetTester tester,
+    _FakeUploadService service,
+  ) async {
+    ModelStatusStrip.debugLoader = () async => _models;
+    addTearDown(() => ModelStatusStrip.debugLoader = null);
+    final platform = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = _OneSinogram();
+    addTearDown(() => FilePickerPlatform.instance = platform);
+
+    final queued = <Prediction>[];
+    await show(tester, UploadScreen(
+      meService: _FakeMeService(), service: service, onQueued: queued.add,
+    ));
+    expect(find.text('Jenis pemindaian'), findsNothing);
+
+    await tester.tap(find.text('NAFNet v1').last);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.byKey(const Key('scan-180')));
+    await tester.pump();
+    // Packing the file runs off the UI isolate, which needs real time.
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Ketuk untuk Memilih Sinogram'));
+      for (var i = 0; i < 100 && find.text('sinogram.zip').evaluate().isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await tester.pump();
+      }
+    });
+    await tester.tap(find.text('Jalankan Prediksi'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    return queued;
+  }
+
+  testWidgets('one button uploads the files and runs the chosen model', (
+    tester,
+  ) async {
+    final service = _FakeUploadService();
+    final queued = await runOnce(tester, service);
+
+    expect(service.uploadedFor, 2);
+    expect(service.started, [(5, ScanType.half)]);
+    expect(queued.single.id, 5);
+    await close(tester);
+  });
+
+  testWidgets('a run the server refuses is kept and can be tried again', (
+    tester,
+  ) async {
+    final service = _FakeUploadService(refusals: 1);
+    final queued = await runOnce(tester, service);
+
+    expect(service.started, isEmpty);
+    expect(queued, isEmpty);
+    expect(find.text('Model sedang offline.'), findsOneWidget);
+
+    await tester.tap(find.text('Jalankan Prediksi').first);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(service.started, [(5, ScanType.half)]);
+    expect(queued.single.id, 5);
     await close(tester);
   });
 

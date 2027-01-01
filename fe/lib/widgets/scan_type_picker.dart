@@ -61,7 +61,7 @@ Future<ScanType?> askScanType(BuildContext context) {
 
   return showAppAlertDialog<ScanType>(
     context: context,
-    title: isId ? 'Mulai Analisis' : 'Start Analysis',
+    title: isId ? 'Jalankan Prediksi' : 'Run Prediction',
     content: StatefulBuilder(
       builder: (context, setState) => ScanTypePicker(
         value: chosen,

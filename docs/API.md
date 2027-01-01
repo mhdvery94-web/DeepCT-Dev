@@ -61,7 +61,7 @@ Model yang dilihat researcher tidak memuat worker URL atau kredensial.
 |---|---|---|
 | GET/POST | `/predictions` | Daftar sendiri/upload multipart |
 | GET/DELETE | `/predictions/{id}` | Detail/hapus sesuai aturan lifecycle |
-| POST | `/predictions/{id}/start` | Mulai setelah preview |
+| POST | `/predictions/{id}/start` | Menjalankan prediksi; web dan mobile memanggilnya otomatis setelah unggahan selesai |
 | POST | `/predictions/{id}/rerun` | Perbandingan menggunakan model_id lain |
 | GET | `/predictions/{id}/frames` | Daftar frame |
 | GET | `/predictions/{id}/frames/{name}/preview` | PNG; size 64–2048, kind=input/output opsional, cache terpisah |
@@ -95,7 +95,7 @@ video maksimal 50 MiB. PATCH multipart memuat `offset` dan `chunk`.
 Server mengembalikan `upload_id`, `chunk_size`, `received`, `total_size`.
 Gunakan chunk_size server; BFF web membatasi setiap potongan ke 3 MiB.
 Client dapat melanjutkan dari offset server. Finalize prediksi tidak langsung
-mengantrekan job; Start merupakan aksi tersendiri.
+mengantrekan job; Start merupakan permintaan tersendiri yang dikirim web dan mobile begitu unggahan selesai.
 API menerima ZIP. Next.js juga menerima banyak `.tif`/`.tiff` lalu membungkusnya
 sebagai ZIP STORE; minimal dua frame bernomor, 50 MiB per frame, total arsip
 2 GiB. Preview input langsung dibuka sesudah finalize, hasil sesudah completed.

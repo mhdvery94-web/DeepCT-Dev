@@ -30,9 +30,9 @@ export function ModulePage({
 }: {
   eyebrow: string;
   title: string;
-  description?: string;
+  description?: string | { id: string; en: string };
 }) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const translatedTitle = titleKeyMap[title] ? t(titleKeyMap[title]) : title;
   const translatedEyebrow =
     eyebrow.toLowerCase().includes("admin") ? t("nav.adminSection") : t("nav.researchSection");
@@ -43,7 +43,7 @@ export function ModulePage({
         <div>
           <span className="eyebrow">{translatedEyebrow}</span>
           <h1>{translatedTitle}</h1>
-          {description && <p className="module-note" style={{ marginTop: 4 }}>{description}</p>}
+          {description && <p className="module-note" style={{ marginTop: 4 }}>{typeof description === "string" ? description : description[locale === "id" ? "id" : "en"]}</p>}
         </div>
       </header>
       {title === "Predictions" ? (
