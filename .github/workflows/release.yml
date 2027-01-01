@@ -517,6 +517,9 @@ jobs:
     # six minutes of runner time per push.
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.build.outputs.version_name }}
+      version_code: ${{ steps.build.outputs.version_code }}
     steps:
       - uses: actions/checkout@v6
 
@@ -547,10 +550,17 @@ jobs:
           restore-keys: gradle-${{ runner.os }}-
 
       - name: Build
+        id: build
         working-directory: fe
         env:
           RESOLVED_API_BASE_URL: ${{ needs.preflight.outputs.api_base_url }}
         run: |
+          PUBSPEC_VER="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -n 1 | tr -d '\r\n ')"
+          VERSION_NAME="${PUBSPEC_VER%%+*}"
+          VERSION_CODE="${PUBSPEC_VER##*+}"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Building DeepCT Mobile v${VERSION_NAME} (build ${VERSION_CODE})"
           flutter pub get
           flutter build apk --release --dart-define=API_BASE_URL="$RESOLVED_API_BASE_URL"
           cp build/app/outputs/flutter-apk/app-release.apk \
@@ -576,6 +586,8 @@ jobs:
     # to make a step conditional on a secret existing.
     env:
       RESOLVED_API_BASE_URL: ${{ needs.preflight.outputs.api_base_url }}
+      APK_VERSION_NAME: ${{ needs.android.outputs.version_name }}
+      APK_VERSION_CODE: ${{ needs.android.outputs.version_code }}
       RCLONE_DRIVE_TOKEN: ${{ secrets.RCLONE_DRIVE_TOKEN }}
       GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
     steps:
@@ -588,15 +600,13 @@ jobs:
       # The release notes both steps below use.
       - name: Write the release notes
         run: |
-          cat > notes.md <<'MARKDOWN'
-          **Android** — `brin-neutron-ct.apk`, universal build.
-          MARKDOWN
           {
+            echo "**Android** — \`brin-neutron-ct.apk\` (v${APK_VERSION_NAME}, build ${APK_VERSION_CODE}), universal build."
             echo
             echo "Compiled against \`${RESOLVED_API_BASE_URL}\`."
             echo
             echo "Built from \`${GITHUB_SHA}\`."
-          } >> notes.md
+          } > notes.md
 
       # Publishing is done with the `gh` CLI behind a retry, and that is the
       # entire point of it not being an action any more.
@@ -764,7 +774,8 @@ jobs:
 
           TMP_JSON="${RELEASE_DIR}/.latest.json.tmp.${GITHUB_RUN_ID}"
           UPDATED_AT="$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"
-          NOTES="Pembaruan DeepCT Mobile v${VERSION_NAME} (build ${VERSION_CODE}): dukungan pemulihan sinogram Gamma CT (NAFNet-48), pilihan pemindaian 180/360 derajat, dan akses aman HTTPS (${RESOLVED_API_BASE_URL})."
+          COMMIT_SUBJECT="$(git log -1 --pretty=%s | tr '\r\n' ' ' | sed 's/[[:space:]]\+$//')"
+          NOTES="DeepCT Mobile v${VERSION_NAME} (build ${VERSION_CODE}): ${COMMIT_SUBJECT} (${RESOLVED_API_BASE_URL})."
 
           php -r '
             $payload = [
@@ -778,6 +789,9 @@ jobs:
           ' "$FILENAME" "$VERSION_NAME" "$VERSION_CODE" "$UPDATED_AT" "$NOTES" "$TMP_JSON"
           chmod 644 "$TMP_JSON"
           mv -f "$TMP_JSON" "${RELEASE_DIR}/latest.json"
+
+          # Keep the 3 most recent APKs on Raspberry Pi so storage stays tidy across releases.
+          ls -1t "${RELEASE_DIR}"/*.apk 2>/dev/null | tail -n +4 | xargs -r rm -f
 
           echo "Published $FILENAME to $RELEASE_DIR"
 

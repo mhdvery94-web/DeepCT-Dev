@@ -131,6 +131,7 @@ jobs:
             if curl --fail --silent --show-error --max-time 5 http://127.0.0.1:3000/ >/dev/null \
               && curl --fail --silent --show-error --max-time 5 http://127.0.0.1:3000/api/health >/dev/null; then
               echo "Pi Next.js and API routes are healthy."
+              ls -1dt /var/www/.deepct-web-rollback-* 2>/dev/null | tail -n +4 | xargs -r sudo -n rm -rf || true
               exit 0
             fi
             sleep 3
