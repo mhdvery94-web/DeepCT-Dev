@@ -27,20 +27,20 @@ use App\Http\Controllers\API\UserActivityController;
 */
 
 // Public routes (no authentication required)
-// Rate limited to 5 attempts per minute per IP (PRD NFR-AUTH-005) to block
-// credential brute-forcing.
+// Rate limited to 5 attempts per minute per client network (PRD NFR-AUTH-005)
+// to block credential brute-forcing. The limits are in AppServiceProvider.
 Route::post('/login', [AuthController::class, 'login'])
-    ->middleware('throttle:5,1,login:')
+    ->middleware('throttle:login')
     ->name('api.login');
 
 // Requests for an account, from the public landing page. Rate limited the
 // same way login is: it is the other unauthenticated write path.
 Route::post('/access-requests', [AccessRequestController::class, 'store'])
-    ->middleware('throttle:5,1,register:')
+    ->middleware('throttle:register')
     ->name('api.access-requests.store');
 
 Route::post('/password-reset-requests', [PasswordResetRequestController::class, 'store'])
-    ->middleware('throttle:5,10,recovery:')
+    ->middleware('throttle:recovery')
     ->name('api.password-reset-requests.store');
 
 // General support from people who cannot sign in. Account-matched password
@@ -52,7 +52,7 @@ Route::post('/password-reset-requests', [PasswordResetRequestController::class, 
 // attempts" and had no way to tell it apart from a broken button. A ten-minute
 // window still bounds abuse, and forgives a real person within one coffee.
 Route::post('/messages/public', [MessageController::class, 'storePublic'])
-    ->middleware('throttle:5,10,support:')
+    ->middleware('throttle:support')
     ->name('api.messages.public');
 
 // Research news for the landing page slideshow. Read-only and published-only;
@@ -116,7 +116,11 @@ Route::middleware(['auth:sanctum', 'account.access'])->group(function () {
 
         // Own password. Without this the only way to change one is an admin
         // reset to the shared default, which every admin then knows.
-        Route::post('/password', [AuthController::class, 'changePassword'])->name('api.me.password');
+        // Counted per account: a stolen session must not become unlimited guesses
+        // at the password behind it.
+        Route::post('/password', [AuthController::class, 'changePassword'])
+            ->middleware('throttle:5,1,password:')
+            ->name('api.me.password');
 
 
     });

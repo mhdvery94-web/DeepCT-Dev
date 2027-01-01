@@ -13,6 +13,9 @@ use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
+    /** bcrypt, cost 12, of a random value nobody kept. It matches no password. */
+    private const DECOY_HASH = '$2y$12$eDv/YhJRJL3QEt21eZFfqOiXbzercke9ayO/vfP2XtbnOqwZTQCqG';
+
     /**
      * Login user and generate token
      *
@@ -30,23 +33,21 @@ class AuthController extends Controller
 
         $user = User::where('email', $request->email)->first();
 
-        // Check if user exists and is active
-        if (!$user) {
+        // The password comes first, and an unknown address is checked against a
+        // decoy: neither the answer nor how long it takes may tell a stranger
+        // which addresses have an account here.
+        $passwordMatches = Hash::check($request->password, $user->password ?? self::DECOY_HASH);
+
+        if (!$user || !$passwordMatches) {
             throw ValidationException::withMessages([
                 'email' => ['The provided credentials are incorrect.'],
             ]);
         }
 
+        // Only somebody who knows the password learns the account is closed.
         if (!$user->is_active) {
             throw ValidationException::withMessages([
                 'email' => ['Your account has been deactivated. Please contact administrator.'],
-            ]);
-        }
-
-        // Verify password
-        if (!Hash::check($request->password, $user->password)) {
-            throw ValidationException::withMessages([
-                'email' => ['The provided credentials are incorrect.'],
             ]);
         }
 

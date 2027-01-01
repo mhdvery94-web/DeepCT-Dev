@@ -27,6 +27,9 @@ class NewsVideoUploadTest extends TestCase
     private User $researcher;
     private NewsPost $post;
 
+    /** @var array<int, string> */
+    private array $tokens = [];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -52,9 +55,10 @@ class NewsVideoUploadTest extends TestCase
         ]);
     }
 
+    /** One sign-in per account: a whole upload is more requests than the login limit allows. */
     private function token(User $user): string
     {
-        return $this->tokenFor($user->email, 'password123');
+        return $this->tokens[$user->id] ??= $this->tokenFor($user->email, 'password123');
     }
 
     private function start(User $as, array $overrides = [])
