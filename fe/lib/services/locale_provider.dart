@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../theme/app_theme.dart';
+import 'app_language.dart';
 import 'secure_store.dart';
 
 enum AppLocale { id, en }
@@ -22,9 +23,11 @@ class LocaleProvider extends ChangeNotifier {
       final saved = await SecureStore.read(_storageKey);
       if (saved == 'en' && _locale != AppLocale.en) {
         _locale = AppLocale.en;
+        AppLanguage.code = code;
         notifyListeners();
       } else if (saved == 'id' && _locale != AppLocale.id) {
         _locale = AppLocale.id;
+        AppLanguage.code = code;
         notifyListeners();
       }
     } catch (_) {
@@ -35,6 +38,7 @@ class LocaleProvider extends ChangeNotifier {
   Future<void> setLocale(AppLocale next) async {
     if (_locale == next) return;
     _locale = next;
+    AppLanguage.code = code;
     notifyListeners();
     await SecureStore.write(_storageKey, next == AppLocale.en ? 'en' : 'id');
   }

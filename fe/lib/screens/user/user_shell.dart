@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../services/auth_provider.dart';
 import '../../services/locale_provider.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/app_update_dialog.dart';
 import '../../widgets/app_dialog.dart';
 import '../../widgets/avatar_editor_sheet.dart';
 import '../../widgets/change_password_dialog.dart';
@@ -88,6 +89,8 @@ class _UserShellState extends State<UserShell> {
       setState(() => _section = UserSection.messages);
     } else if (link.startsWith('predictions')) {
       setState(() => _section = UserSection.history);
+    } else if (link.startsWith('mobile-app')) {
+      openAppUpdate(context);
     } else if (link.startsWith('dashboard') || link.startsWith('models')) {
       setState(() => _section = UserSection.dashboard);
     }

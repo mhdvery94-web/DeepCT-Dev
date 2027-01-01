@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../services/auth_provider.dart';
 import '../../services/locale_provider.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/app_update_dialog.dart';
 import '../../widgets/app_dialog.dart';
 import '../../widgets/avatar_editor_sheet.dart';
 import '../../widgets/change_password_dialog.dart';
@@ -103,6 +104,8 @@ class _AdminShellState extends State<AdminShell> {
       setState(() => _section = AdminSection.queue);
     } else if (link.startsWith('users')) {
       setState(() => _section = AdminSection.users);
+    } else if (link.startsWith('mobile-app')) {
+      openAppUpdate(context);
     } else if (link.startsWith('dashboard')) {
       setState(() => _section = AdminSection.dashboard);
     }

@@ -9,6 +9,7 @@ use App\Models\Message;
 use App\Models\Model;
 use App\Models\User;
 use App\Notifications\PlatformNotification;
+use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 
@@ -142,7 +143,9 @@ class Notifier
             self::user($record->user_id),
             type: 'prediction.failed',
             title: $record->isSinogram() ? 'Sinogram restoration failed' : 'Interpolation failed',
-            body: self::preview($error),
+            // Long enough to keep whole sentences: a cut-off one can no longer
+            // be recognised and translated when it is read back.
+            body: self::preview($error, 400),
             link: "predictions/{$record->id}",
             meta: ['analysis_record_id' => $record->id, 'job_id' => $record->job_id],
         );
@@ -282,9 +285,54 @@ class Notifier
             self::admins(),
             type: 'storage.full',
             title: 'Storage space low / upload refused',
-            body: self::preview($detail),
+            body: self::preview($detail, 400),
             link: 'storage',
         );
+    }
+
+    /**
+     * A newer Android app has been published.
+     *
+     * Goes to every active account once per version. The bell is the only
+     * channel that also reaches installs too old to check for updates
+     * themselves, which is why this is a notification and not only a dialog.
+     *
+     * @return int how many accounts were told
+     */
+    public static function mobileAppReleased(string $version, int $versionCode, \DateTimeInterface $releasedAt): int
+    {
+        $link = 'mobile-app';
+        $told = DatabaseNotification::query()
+            ->where('data->type', 'app.update')
+            ->where('data->meta->version_code', $versionCode)
+            ->pluck('notifiable_id');
+
+        $recipients = User::where('is_active', true)->whereNotIn('id', $told)->get();
+
+        // One line about the newest version is enough; older unread ones are
+        // only noise by now.
+        DatabaseNotification::query()
+            ->where('data->type', 'app.update')
+            ->where('data->meta->version_code', '<', $versionCode)
+            ->whereNull('read_at')
+            ->delete();
+
+        $date = \Illuminate\Support\Carbon::instance($releasedAt)
+            ->setTimezone('Asia/Jakarta')
+            ->format('d/m/Y');
+
+        self::push(
+            $recipients,
+            type: 'app.update',
+            title: "Versi aplikasi baru: {$version}",
+            body: "DeepCT Android versi {$version} terbit pada {$date}. "
+                . 'Unduh di deepct-ai.com, menu Aplikasi Mobile. Jika Android menolak memasangnya, '
+                . 'hapus dulu aplikasi lama. Data Anda tetap tersimpan di server.',
+            link: $link,
+            meta: ['version_name' => $version, 'version_code' => $versionCode],
+        );
+
+        return $recipients->count();
     }
 
     // --------------------------------------------------------------- plumbing

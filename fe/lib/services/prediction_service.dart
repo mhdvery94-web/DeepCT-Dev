@@ -13,6 +13,7 @@ import '../utils/archive_source.dart';
 import '../utils/file_download.dart';
 import '../utils/frame_preview_cache.dart';
 import 'api_client.dart';
+import 'app_language.dart';
 import 'secure_store.dart';
 import 'upload_resume_store.dart';
 
@@ -486,9 +487,14 @@ class PredictionService {
 
       return DownloadedArchive(filename: filename, location: location);
     } on StateError catch (e) {
-      throw ApiException(e.toString());
+      throw ApiException(e.message);
     } catch (e) {
-      throw ApiException('Could not save the download: $e');
+      throw ApiException(
+        AppLanguage.say(
+          id: 'Hasil unduhan gagal disimpan. Periksa ruang penyimpanan perangkat, lalu coba lagi.',
+          en: 'The download could not be saved. Check the free space on your device, then try again.',
+        ),
+      );
     }
   }
 }

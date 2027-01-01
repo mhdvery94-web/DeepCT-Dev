@@ -854,7 +854,7 @@ class _PostEditorState extends State<_PostEditor> {
       setState(() {
         _saving = false;
         _videoProgress = null;
-        _error = '$e';
+        _error = readableError(e);
       });
     }
   }

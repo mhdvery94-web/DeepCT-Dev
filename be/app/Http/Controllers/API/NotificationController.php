@@ -5,6 +5,7 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use App\Models\Conversation;
 use App\Models\Message;
+use App\Support\ApiMessages;
 use Illuminate\Http\Request;
 use Illuminate\Notifications\DatabaseNotification;
 
@@ -20,12 +21,15 @@ class NotificationController extends Controller
     private function serialise(DatabaseNotification $notification): array
     {
         $data = $notification->data;
+        $type = $data['type'] ?? 'general';
+        $body = $data['body'] ?? '';
 
         return [
             'id' => $notification->id,
-            'type' => $data['type'] ?? 'general',
-            'title' => $data['title'] ?? '',
-            'body' => $data['body'] ?? '',
+            'type' => $type,
+            'title' => ApiMessages::translate($data['title'] ?? ''),
+            // A message notification quotes what somebody wrote; leave it alone.
+            'body' => str_starts_with($type, 'message.') ? $body : ApiMessages::translate($body),
             // Where tapping it should go, in the client's own vocabulary.
             'link' => $data['link'] ?? null,
             'meta' => $data['meta'] ?? [],

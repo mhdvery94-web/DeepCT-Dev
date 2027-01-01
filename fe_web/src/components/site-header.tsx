@@ -77,7 +77,10 @@ export function SiteHeader() {
     })
       .then((response) => (response.ok ? response.json() : null))
       .then((json: { data?: MobileRelease } | null) => {
-        if (mounted && json?.data) setRelease(json.data);
+        if (!mounted || !json?.data) return;
+        setRelease(json.data);
+        // A "new version" notification opens the page as /?app=android.
+        if (new URLSearchParams(window.location.search).get("app") === "android") setConfirmOpen(true);
       })
       .catch(() => null);
     return () => {
@@ -152,6 +155,7 @@ export function SiteHeader() {
       : releaseLoading
         ? t("common.loading")
         : "Android APK";
+  const updatedOn = release?.available ? formatReleaseDate(release.updated_at, locale) : "";
 
   return (
     <>
@@ -200,6 +204,7 @@ export function SiteHeader() {
             >
               <span>{t("nav.mobileApp")}</span>
               <small>{versionTag}</small>
+              {updatedOn && <small>{t("apk.updated")}: {updatedOn}</small>}
             </button>
 
             <ConnectionStatusDot light />
@@ -241,6 +246,7 @@ export function SiteHeader() {
                     >
                       <strong>{t("nav.mobileApp")}</strong>
                       <small>{versionTag}</small>
+                      {updatedOn && <small>{t("apk.updated")}: {updatedOn}</small>}
                     </button>
                   </div>
                 </>
@@ -285,7 +291,7 @@ export function SiteHeader() {
                   ) : null}
                   {formatReleaseDate(release.updated_at, locale) ? (
                     <div>
-                      <dt>{t("apk.releaseDate")}</dt>
+                      <dt>{t("apk.updated")}</dt>
                       <dd>{formatReleaseDate(release.updated_at, locale)}</dd>
                     </div>
                   ) : null}
@@ -296,6 +302,7 @@ export function SiteHeader() {
                     </div>
                   ) : null}
                 </dl>
+                <p className="apk-modal__notes">{t("apk.updateHint")}</p>
               </>
             ) : (
               <p className="apk-modal__copy">{t("apk.unavailableCopy")}</p>

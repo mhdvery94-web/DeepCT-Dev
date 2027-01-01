@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import '../config/api_config.dart';
+import 'app_language.dart';
 import 'connection_monitor.dart';
 import 'secure_store.dart';
 
@@ -45,6 +46,7 @@ class ApiClient {
           // the request it is decorating, and this interceptor sits in front
           // of the public endpoints too — an unreadable keystore once emptied
           // the landing page's news carousel, which asks for no token at all.
+          options.headers['Accept-Language'] = AppLanguage.code;
           final token = await SecureStore.read(tokenKey);
           if (token != null) {
             options.headers['Authorization'] = 'Bearer $token';
@@ -269,8 +271,11 @@ class ApiClient {
 
   ApiException _translate(DioException error) {
     if (error.type == DioExceptionType.cancel) {
-      return const ApiException(
-        'Proses dibatalkan oleh pengguna.',
+      return ApiException(
+        AppLanguage.say(
+          id: 'Proses dibatalkan.',
+          en: 'The operation was cancelled.',
+        ),
         errorCode: 'cancelled',
       );
     }
@@ -279,16 +284,12 @@ class ApiClient {
         error.type == DioExceptionType.receiveTimeout ||
         error.type == DioExceptionType.sendTimeout) {
       ConnectionMonitor.instance.reportDisconnected();
-      return const ApiException(
-        'Koneksi ke server habis waktu (timeout). Pastikan jaringan internet & VPN NetBird aktif lalu coba lagi.',
-      );
+      return ApiException(AppLanguage.connectionTimedOut);
     }
 
     if (error.type == DioExceptionType.connectionError) {
       ConnectionMonitor.instance.reportDisconnected();
-      return ApiException(
-        'Koneksi ke server terputus (${ApiConfig.baseUrl}). Pastikan jaringan internet & VPN NetBird aktif lalu coba lagi.',
-      );
+      return ApiException(AppLanguage.connectionLost);
     }
 
     if (error.response != null) {
@@ -313,7 +314,12 @@ class ApiClient {
       final first = fieldErrors.values
           .firstWhere(
             (l) => l.isNotEmpty,
-            orElse: () => const ['Validation failed'],
+            orElse: () => [
+              AppLanguage.say(
+                id: 'Isian belum sesuai. Periksa kembali.',
+                en: 'Some fields are not valid. Please check them.',
+              ),
+            ],
           )
           .first;
 
@@ -321,8 +327,11 @@ class ApiClient {
     }
 
     if (status == 401) {
-      return const ApiException(
-        'Your session has expired. Please sign in again.',
+      return ApiException(
+        AppLanguage.say(
+          id: 'Sesi login Anda telah berakhir. Silakan login kembali.',
+          en: 'Your session has expired. Please sign in again.',
+        ),
         statusCode: 401,
       );
     }
@@ -337,8 +346,11 @@ class ApiClient {
           errorCode: data['error_code'] as String,
         );
       }
-      return const ApiException(
-        'Too many attempts. Please wait a moment and try again.',
+      return ApiException(
+        AppLanguage.say(
+          id: 'Terlalu banyak percobaan. Tunggu sebentar, lalu coba lagi.',
+          en: 'Too many attempts. Please wait a moment and try again.',
+        ),
         statusCode: 429,
       );
     }
@@ -355,22 +367,22 @@ class ApiClient {
     }
 
     if (status == 502 || status == 503 || status == 504) {
-      return ApiException(
-        'Server sedang tidak dapat dijangkau (HTTP $status). Periksa koneksi lalu coba lagi.',
-        statusCode: status,
-      );
+      return ApiException(AppLanguage.serverUnreachable, statusCode: status);
     }
 
     if (status == 500) {
-      return const ApiException(
-        'Server error. Please try again later.',
-        statusCode: 500,
-      );
+      return ApiException(AppLanguage.serverError, statusCode: 500);
     }
 
-    return ApiException(
-      'Request failed${status != null ? ' (HTTP $status)' : ''}.',
-      statusCode: status,
-    );
+    return ApiException(AppLanguage.requestFailed(status), statusCode: status);
   }
 }
+
+/// What to show for anything a screen caught. Library wording such as
+/// `DioException [unknown]` or `Bad state:` never reaches the user.
+String readableError(Object error) => switch (error) {
+  ApiException(:final message) => message,
+  StateError(:final message) => message,
+  DioException() => ApiClient.instance._translate(error).message,
+  _ => AppLanguage.unexpected,
+};

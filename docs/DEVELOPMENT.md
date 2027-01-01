@@ -52,6 +52,27 @@ Emulator Android memakai host 10.0.2.2. Desktop/perangkat memakai alamat host
 yang dapat dijangkau. Aset aplikasi berada di frontend masing-masing;
 folder bahan proposal/desain/notebook tidak dibutuhkan saat build.
 
+## Pesan dua bahasa (Indonesia dan Inggris)
+
+Pengguna memilih bahasa lewat tombol ID/EN. Setiap pesan baru harus punya kedua
+bahasa dan tidak menampilkan teks mentah dari exception, Dio, atau browser.
+
+| Tempat | Cara |
+|---|---|
+| Web, di luar komponen | `say("...", "...")` dari `fe_web/src/lib/locale-text.ts` |
+| Web, route handler | `sayTo(request, "...", "...")`, mengikuti `Accept-Language` |
+| Web, komponen | `useLocale()` dari `fe_web/src/lib/i18n.tsx` |
+| Mobile, di luar widget | `AppLanguage.say(id: '...', en: '...')` |
+| Mobile, widget | `LocaleProvider` |
+| Laravel | Tulis satu kalimat, lalu isi terjemahannya di `be/lang/` |
+
+Di Laravel, `lang/id.json` memuat kalimat sumber berbahasa Inggris dan `lang/en.json`
+memuat kalimat sumber berbahasa Indonesia. Bagian yang berubah-ubah ditulis sebagai
+`:nama`, misalnya `:name must be a 16-bit grayscale TIFF.` Pesan validasi ada di
+`lang/id/validation.php`. `LocalizeApiMessages` menerjemahkan `message`, `errors`, dan
+teks sistem yang tersimpan (misalnya `error_message`). Tulisan pengguna tidak diubah.
+`tests/Feature/LocalizedMessagesTest.php` gagal kalau ada pesan API tanpa terjemahan.
+
 ## Pemeriksaan sesuai perubahan
 
 ```bash

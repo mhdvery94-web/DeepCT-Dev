@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -8,6 +10,14 @@ plugins {
 val deepctStaging = providers.gradleProperty("deepctStaging").orNull.let { value ->
     require(value == null || value == "true" || value == "false") { "Invalid deepctStaging property" }
     value == "true"
+}
+
+// The permanent release key. Android only installs an update over an app signed
+// with the same key, and the debug key differs on every build machine. The file
+// is never committed: GitHub Actions writes it from the repository secrets.
+val releaseKey = Properties().apply {
+    val file = rootProject.file("key.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
 }
 
 android {
@@ -34,11 +44,21 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (!releaseKey.isEmpty) {
+            create("release") {
+                storeFile = rootProject.file(releaseKey.getProperty("storeFile"))
+                storePassword = releaseKey.getProperty("storePassword")
+                keyAlias = releaseKey.getProperty("keyAlias")
+                keyPassword = releaseKey.getProperty("storePassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Without the key, `flutter run --release` still works on any machine.
+            signingConfig = signingConfigs.getByName(if (releaseKey.isEmpty) "debug" else "release")
         }
     }
 }

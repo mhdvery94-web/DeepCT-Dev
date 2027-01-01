@@ -44,6 +44,9 @@ class ApiConfig {
   // The bell
   static const String notifications = '/notifications';
 
+  // Public: the Android app currently offered on the website
+  static const String mobileAppLatest = '/mobile-app/latest';
+
   // Public: research news for the landing-page slideshow
   static const String news = '/news';
 

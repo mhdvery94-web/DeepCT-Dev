@@ -1,3 +1,4 @@
+import './english.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
@@ -53,6 +54,6 @@ test('resume rejects corrupt server offsets instead of reporting a completed upl
     sha256: await hashModelFile(source, () => {}), size_bytes: 50, weight_file: 'model.h5'}};
   for (const offset of [51, -1, NaN]) {
     await assert.rejects(transferModel(source, session, {control: async () => ({...session, offset}),
-      direct: async () => { throw Error('unexpected transfer'); }, progress: () => {}}), /offset/i);
+      direct: async () => { throw Error('unexpected transfer'); }, progress: () => {}}), /upload position/);
   }
 });

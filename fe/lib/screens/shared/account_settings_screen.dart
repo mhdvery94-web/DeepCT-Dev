@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../services/app_update.dart';
 import '../../services/auth_provider.dart';
 import '../../services/locale_provider.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/app_update_dialog.dart';
 import '../../widgets/avatar_editor_sheet.dart';
 import '../../widgets/change_password_dialog.dart';
 import '../../widgets/privacy_policy_dialog.dart';
@@ -26,12 +28,16 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         context.read<AuthProvider>().refreshUser();
+        if (AppUpdate.supported) AppUpdate.instance.check();
       }
     });
   }
 
   Future<void> _refresh() async {
-    await context.read<AuthProvider>().refreshUser();
+    await Future.wait([
+      context.read<AuthProvider>().refreshUser(),
+      if (AppUpdate.supported) AppUpdate.instance.check(force: true),
+    ]);
   }
 
   @override
@@ -143,6 +149,8 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
           ),
         ),
         const SizedBox(height: 12),
+        const _AppVersionCard(),
+        const SizedBox(height: 12),
         Row(
           children: [
             Expanded(
@@ -197,6 +205,71 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
           ),
         ],
       ],
+      ),
+    );
+  }
+}
+
+/// Installed version, and the current one with its date.
+class _AppVersionCard extends StatelessWidget {
+  const _AppVersionCard();
+
+  @override
+  Widget build(BuildContext context) {
+    String tr(String id, String en) => LocaleProvider.tr(context, id: id, en: en);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: ListenableBuilder(
+          listenable: AppUpdate.instance,
+          builder: (context, _) {
+            final latest = AppUpdate.instance.latest;
+            final date = latest?.releasedOn;
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _InfoRow(
+                  label: tr('Versi aplikasi', 'App version'),
+                  value: AppVersion.name,
+                ),
+                if (latest != null) ...[
+                  const Divider(height: 18),
+                  _InfoRow(
+                    label: tr('Versi terbaru', 'Latest version'),
+                    value: latest.isNewer
+                        ? latest.versionName
+                        : tr('Sudah terpasang', 'Installed'),
+                  ),
+                  if (date != null) ...[
+                    const Divider(height: 18),
+                    _InfoRow(
+                      label: tr('Diperbarui', 'Last updated'),
+                      value: date,
+                    ),
+                  ],
+                  if (latest.isNewer) ...[
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: () => showAppUpdateDialog(context, latest),
+                        icon: const Icon(Icons.system_update_rounded, size: 17),
+                        label: Text(
+                          tr(
+                            'Perbarui ke ${latest.versionName}',
+                            'Update to ${latest.versionName}',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ],
+            );
+          },
+        ),
       ),
     );
   }

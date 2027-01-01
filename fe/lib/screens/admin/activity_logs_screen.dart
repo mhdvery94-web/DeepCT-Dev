@@ -242,7 +242,10 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(tr('Ekspor gagal: $e', 'Export failed: $e')),
+          content: Text(tr(
+              'Ekspor gagal. ${readableError(e)}',
+              'Export failed. ${readableError(e)}',
+            )),
           duration: const Duration(seconds: 3),
           backgroundColor: AppTheme.error,
         ),

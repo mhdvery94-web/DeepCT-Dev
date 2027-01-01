@@ -7,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:fe/main.dart';
 import 'package:fe/screens/auth/splash_screen.dart';
 import 'package:fe/screens/landing/landing_page.dart';
+import 'package:fe/services/app_update.dart';
 import 'package:fe/services/secure_store.dart';
 import 'package:fe/theme/app_theme.dart';
 import 'package:fe/widgets/animated_app_icon.dart';
@@ -39,6 +40,29 @@ void main() {
 
   setUp(() {
     FlutterSecureStorage.setMockInitialValues({});
+    AppUpdate.instance = AppUpdate(fetch: () async => const {});
+  });
+
+  testWidgets('an older install is told about the new version when it opens', (
+    WidgetTester tester,
+  ) async {
+    AppUpdate.instance = AppUpdate(
+      fetch: () async => {
+        'data': {
+          'available': true,
+          'version_name': '9.9.0',
+          'version_code': AppVersion.code + 1,
+          'updated_at': '2027-01-01T18:30:00.000000Z',
+          'download_url': '/api/mobile-app/latest/download',
+        },
+      },
+    );
+    await _pumpAppAt(tester, const Size(390, 844));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('Versi baru tersedia'), findsOneWidget);
+    expect(find.textContaining('9.9.0'), findsOneWidget);
+    expect(find.textContaining('2 Januari 2027'), findsOneWidget);
   });
 
   testWidgets('plays BRIN -> DeepCT-AI letter-by-letter splash before landing', (

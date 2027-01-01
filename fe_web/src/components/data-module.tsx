@@ -733,7 +733,7 @@ export function DataModule({ title }: { title: string }) {
                                   try {
                                     setMedia(asRow((await backend(`/admin/news/${row.id}`)).data));
                                   } catch (reason) {
-                                    setError(reason instanceof Error ? reason.message : "Unable to load media.");
+                                    setError(reason instanceof Error ? reason.message : (isId ? "Gagal memuat media." : "Unable to load media."));
                                   }
                                 }}
                               >

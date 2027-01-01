@@ -99,7 +99,7 @@ export async function apiRequest<T>(
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     throw new ApiError(
-      firstApiMessage(payload, "Laravel API tidak dapat memproses permintaan."),
+      firstApiMessage(payload, "Permintaan gagal diproses server."),
       response.status,
       response.headers.get("retry-after"),
     );

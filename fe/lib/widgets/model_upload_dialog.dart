@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../services/api_client.dart';
 import '../services/locale_provider.dart';
 import '../services/model_upload_service.dart';
 import '../utils/archive_source.dart';
@@ -121,7 +122,7 @@ class _ModelUploadDialogState extends State<ModelUploadDialog>
       }
     } catch (error) {
       if (mounted && revision == _selectionRevision) {
-        setState(() => _error = '$error');
+        setState(() => _error = readableError(error));
       }
     } finally {
       _pollInFlight = false;
@@ -143,7 +144,7 @@ class _ModelUploadDialogState extends State<ModelUploadDialog>
       }
     } catch (error) {
       if (mounted && revision == _listRevision) {
-        setState(() => _error = '$error');
+        setState(() => _error = readableError(error));
       }
     } finally {
       if (mounted && revision == _listRevision) {
@@ -249,7 +250,7 @@ class _ModelUploadDialogState extends State<ModelUploadDialog>
       });
     } catch (error) {
       if (mounted && revision == _selectionRevision) {
-        setState(() => _error = '$error');
+        setState(() => _error = readableError(error));
       }
     } finally {
       if (mounted && revision == _selectionRevision) {
@@ -341,7 +342,7 @@ class _ModelUploadDialogState extends State<ModelUploadDialog>
         });
       }
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (mounted) setState(() => _error = readableError(error));
     } finally {
       if (mounted) {
         setState(() {
@@ -369,7 +370,7 @@ class _ModelUploadDialogState extends State<ModelUploadDialog>
         widget.onChanged?.call();
       }
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (mounted) setState(() => _error = readableError(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -385,7 +386,7 @@ class _ModelUploadDialogState extends State<ModelUploadDialog>
       await _reload();
       widget.onChanged?.call();
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (mounted) setState(() => _error = readableError(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

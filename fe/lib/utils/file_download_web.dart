@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:web/web.dart' as web;
 import 'package:crypto/crypto.dart';
 
+import '../services/app_language.dart';
+
 /// Hands [bytes] to the browser as a download named [filename].
 ///
 /// Uses `package:web` rather than the deprecated `dart:html`: the latter is a
@@ -63,7 +65,12 @@ Future<String> saveVerifiedStream({
   hash.close();
 
   if (digest?.toString() != expectedMd5.toLowerCase()) {
-    throw StateError('Download checksum does not match the server response.');
+    throw StateError(
+        AppLanguage.say(
+          id: 'Berkas yang diunduh tidak utuh. Silakan unduh ulang.',
+          en: 'The downloaded file is incomplete. Please download it again.',
+        ),
+      );
   }
 
   final blob = web.Blob(

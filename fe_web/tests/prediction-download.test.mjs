@@ -1,3 +1,4 @@
+import './english.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -130,7 +131,7 @@ test('BFF prepare stays small, authenticated, preserves raw signature and retain
   const source = await fs.readFile(new URL('../src/app/api/backend/[...path]/route.ts',import.meta.url),'utf8');
   const code = ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
   const exports = {}; const requests=[]; let target=signed(); let status=200;
-  const require = name => ({'next/headers':{cookies:async()=>({get:()=>({value:'test-private-token'})})},'next/server':{NextResponse:{json:Response.json,redirect:(url,status)=>new Response(null,{status,headers:{location:url}})}},'@/lib/api':{apiUrl:path=>'https://api.test/prefix/api'+path,publicApiBaseUrl:()=>'https://api.test/prefix/api'},'@/lib/auth-constants':{AUTH_COOKIE_NAME:'test-cookie'},'@/lib/request-security':{hasTrustedOrigin:()=>true},'@/lib/prediction-download':{buildPredictionDownload}}[name]);
+  const require = name => ({'next/headers':{cookies:async()=>({get:()=>({value:'test-private-token'})})},'next/server':{NextResponse:{json:Response.json,redirect:(url,status)=>new Response(null,{status,headers:{location:url}})}},'@/lib/api':{apiUrl:path=>'https://api.test/prefix/api'+path,publicApiBaseUrl:()=>'https://api.test/prefix/api'},'@/lib/auth-constants':{AUTH_COOKIE_NAME:'test-cookie'},'@/lib/request-security':{hasTrustedOrigin:()=>true},'@/lib/locale-text':{sayTo:(_,__,en)=>en},'@/lib/prediction-download':{buildPredictionDownload}}[name]);
   vm.runInNewContext(code,{exports,require,Headers,Response,URL,Set,fetch:async(url,init)=>{requests.push({url,init});return Response.json(status===200?{success:true,data:{path:target}}:{success:false,message:'Not owned'},{status});}});
   const request = query=>({method:'GET',headers:new Headers(),nextUrl:new URL('https://app.test/api/backend/predictions/42/download/results'+query)});
   const context={params:Promise.resolve({path:['predictions','42','download','results']})};

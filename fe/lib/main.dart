@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'theme/app_theme.dart';
+import 'services/app_update.dart';
 import 'services/auth_provider.dart';
 import 'services/connection_monitor.dart';
 import 'services/locale_provider.dart';
@@ -12,6 +13,7 @@ import 'screens/user/user_shell.dart';
 import 'screens/auth/access_denied_screen.dart';
 import 'screens/auth/password_gate.dart';
 import 'screens/auth/splash_screen.dart';
+import 'widgets/app_update_dialog.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -100,7 +102,8 @@ class AppInitializer extends StatefulWidget {
   State<AppInitializer> createState() => _AppInitializerState();
 }
 
-class _AppInitializerState extends State<AppInitializer> {
+class _AppInitializerState extends State<AppInitializer>
+    with WidgetsBindingObserver {
   late bool _introDone;
   bool _authChecked = false;
   Timer? _introFailsafe;
@@ -119,12 +122,34 @@ class _AppInitializerState extends State<AppInitializer> {
     }
     ConnectionMonitor.instance.start();
     _checkAuthStatus();
+    if (AppUpdate.supported) {
+      WidgetsBinding.instance.addObserver(this);
+      _checkForUpdate();
+    }
   }
 
   @override
   void dispose() {
     _introFailsafe?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkForUpdate();
+  }
+
+  Future<void> _checkForUpdate() async {
+    await AppUpdate.instance.check();
+    _announceUpdate();
+  }
+
+  /// Waits for the splash to finish, so the dialog lands on a usable screen.
+  void _announceUpdate() {
+    if (!mounted || !_introDone || !_authChecked) return;
+    final release = AppUpdate.instance.takeAnnouncement();
+    if (release != null) showAppUpdateDialog(context, release);
   }
 
   Future<void> _checkAuthStatus() async {
@@ -136,6 +161,7 @@ class _AppInitializerState extends State<AppInitializer> {
     } finally {
       if (mounted) {
         setState(() => _authChecked = true);
+        _announceUpdate();
       }
     }
   }
@@ -144,6 +170,7 @@ class _AppInitializerState extends State<AppInitializer> {
     _introFailsafe?.cancel();
     if (!mounted || _introDone) return;
     setState(() => _introDone = true);
+    _announceUpdate();
   }
 
   @override

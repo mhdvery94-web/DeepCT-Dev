@@ -28,6 +28,9 @@ return Application::configure(basePath: dirname(__DIR__))
                 | Request::HEADER_X_FORWARDED_PROTO
         );
 
+        // Outermost, so it also sees the answers that exceptions are turned into.
+        $middleware->prepend(\App\Http\Middleware\LocalizeApiMessages::class);
+
         $middleware->api(prepend: [
             \App\Http\Middleware\ValidateApiQuery::class,
         ]);

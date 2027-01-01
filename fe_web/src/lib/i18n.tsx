@@ -9,9 +9,9 @@ import {
   type ReactNode,
 } from "react";
 
-export type Locale = "id" | "en";
+import { LOCALE_STORAGE_KEY, type Locale } from "@/lib/locale-text";
 
-const STORAGE_KEY = "deepct_locale";
+export type { Locale };
 
 type Dict = Record<string, string>;
 
@@ -155,12 +155,13 @@ const idDict: Dict = {
   // APK Modal
   "apk.badge": "Aplikasi Mobile Android",
   "apk.title": "Unduh Aplikasi Mobile?",
-  "apk.availableCopy": "Versi baru telah tersedia.",
+  "apk.availableCopy": "Versi terbaru aplikasi Android DeepCT.",
   "apk.compatibility": "Satu APK universal ini mendukung perangkat Android ARM dan emulator Android x86_64.",
   "apk.unavailableCopy": "APK belum tersedia di server.",
   "apk.version": "Versi",
   "apk.releaseNumber": "Nomor rilis",
-  "apk.releaseDate": "Tanggal rilis",
+  "apk.updated": "Terakhir diperbarui",
+  "apk.updateHint": "Sudah memasang aplikasinya? Versi yang terpasang tampil di menu Pengaturan Akun. Kalau tidak tampil atau lebih lama dari versi ini, unduh dan pasang APK ini. Kalau Android menolak, hapus dulu aplikasi yang lama. Data Anda tetap tersimpan di server.",
   "apk.size": "Ukuran",
   "apk.download": "Unduh APK (HP & Emulator)",
   "apk.downloading": "Mengunduh…",
@@ -340,12 +341,13 @@ const enDict: Dict = {
   // APK Modal
   "apk.badge": "Android Mobile App",
   "apk.title": "Download Mobile App?",
-  "apk.availableCopy": "A new version is available.",
+  "apk.availableCopy": "The latest DeepCT Android app.",
   "apk.compatibility": "This universal APK supports ARM Android devices and x86_64 Android emulators.",
   "apk.unavailableCopy": "APK is not available on the server yet.",
   "apk.version": "Version",
   "apk.releaseNumber": "Release number",
-  "apk.releaseDate": "Release date",
+  "apk.updated": "Last updated",
+  "apk.updateHint": "Already have the app? The installed version is shown under Account Settings. If it is missing or older than this one, download and install this APK. If Android refuses, uninstall the old app first. Your data stays on the server.",
   "apk.size": "Size",
   "apk.download": "Download APK (Phone & Emulator)",
   "apk.downloading": "Downloading…",
@@ -407,7 +409,7 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
+      const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
       if (saved === "id" || saved === "en") {
         document.documentElement.lang = saved;
         void Promise.resolve().then(() => {
@@ -425,7 +427,7 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next);
     try {
-      window.localStorage.setItem(STORAGE_KEY, next);
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, next);
       document.documentElement.lang = next;
     } catch {
       // Ignore storage errors.

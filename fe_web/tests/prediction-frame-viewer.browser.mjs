@@ -15,6 +15,7 @@ for (const name of ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime
   modules[name] = await fs.readFile(new URL(`cjs/${filenames[name] ?? name}.production.js`, base), 'utf8');
 }
 for (const [name, file] of Object.entries({
+  '@/lib/locale-text': '../src/lib/locale-text.ts',
   '@/lib/client-api': '../src/lib/client-api.ts',
   '@/lib/prediction-frames': '../src/lib/prediction-frames.ts',
   viewer: '../src/components/prediction-frame-viewer.tsx',

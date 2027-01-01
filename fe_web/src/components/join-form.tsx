@@ -3,6 +3,7 @@
 import { FormEvent, useState } from "react";
 import Link from "next/link";
 import { useLocale } from "@/lib/i18n";
+import { languageHeader } from "@/lib/locale-text";
 
 type FormState = { status: "idle" | "submitting" | "success" | "error"; message: string };
 
@@ -22,7 +23,7 @@ export function JoinForm() {
     try {
       const response = await fetch("/api/backend/access-requests", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", ...languageHeader() },
         body: JSON.stringify(payload),
       });
       const result = (await response.json().catch(() => null)) as

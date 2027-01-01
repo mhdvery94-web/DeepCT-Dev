@@ -13,17 +13,37 @@ Seluruh proses rilis aplikasi DeepCT berjalan otomatis melalui **GitHub Actions 
 
 ## Aturan Versi APK Android (`fe/pubspec.yaml`)
 
-Mulai 1 Januari 2027, versi APK produksi dimulai dari **`2.0.0+22`** (`versionName = 2.0.0`, `versionCode = 22`). Versi sekarang **`2.1.0+24`**.
+Mulai 1 Januari 2027, versi APK produksi dimulai dari **`2.0.0+22`** (`versionName = 2.0.0`, `versionCode = 22`). Versi sekarang **`2.2.0+25`**. Setiap menaikkan versi, samakan juga `AppVersion` di `fe/lib/services/app_update.dart`; `test/app_update_test.dart` memeriksanya.
 
 | Jenis Perubahan pada `fe/` | Contoh Kenaikan di `fe/pubspec.yaml` | Keterangan |
 |---|---|---|
-| Rilis aktif saat ini | `2.1.0+24` | Terverifikasi live di `deepct-ai.com/api/mobile-app/latest` & GitHub Release `latest` |
-| Perbaikan bug / *patch* | `2.1.1+25`, `2.1.2+26`, ... | Naikkan angka ketiga (`PATCH`) dan selalu tambah `+1` pada `versionCode` |
-| Tambah fitur / *minor* | `2.2.0+25`, `2.3.0+26`, ... | Naikkan angka kedua (`MINOR`), reset `PATCH` ke `0`, dan selalu tambah `+1` pada `versionCode` |
+| Rilis aktif saat ini | `2.2.0+25` | Pesan dua bahasa dan pemberitahuan versi baru |
+| Perbaikan bug / *patch* | `2.2.1+26`, `2.2.2+27`, ... | Naikkan angka ketiga (`PATCH`) dan selalu tambah `+1` pada `versionCode` |
+| Tambah fitur / *minor* | `2.3.0+26`, `2.4.0+27`, ... | Naikkan angka kedua (`MINOR`), reset `PATCH` ke `0`, dan selalu tambah `+1` pada `versionCode` |
 | Perubahan besar / *major* | `3.0.0+...` | Naikkan angka pertama (`MAJOR`), reset `MINOR.PATCH` ke `0.0`, dan selalu tambah `+1` pada `versionCode` |
 
-> **Aturan Keras Android:** Angka setelah tanda `+` (`versionCode`) **tidak boleh sama atau turun** pada rilis APK baru agar perangkat Android pengguna bisa memperbarui aplikasi langsung di atas versi sebelumnya tanpa menghapus instalasi lama.
+> **Aturan Keras Android:** Angka setelah tanda `+` (`versionCode`) **tidak boleh sama atau turun** pada rilis APK baru.
 > Perubahan yang hanya menyentuh `fe_web/`, `be/`, atau `docs/` (tidak mengubah `fe/`) tidak perlu menaikkan versi APK.
+
+## Kunci Rilis APK
+
+Android hanya memasang pembaruan di atas aplikasi lama kalau **tanda tangannya sama**. APK sampai build 24 ditandatangani kunci debug yang dibuat baru di setiap build GitHub, jadi ketiga APK yang pernah terbit (build 22, 23, 24) memiliki sertifikat berbeda dan pengguna harus menghapus aplikasi lama dulu.
+
+`release.yml` memakai kunci tetap kalau dua GitHub Secrets ini terisi:
+
+| Secret | Isi |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | Berkas keystore PKCS12 dalam base64, alias `deepct` |
+| `ANDROID_KEYSTORE_PASSWORD` | Sandi keystore |
+
+- Kalau belum terisi, build tetap jalan dengan kunci debug dan workflow memberi peringatan.
+- Kuncinya disimpan user di luar repositori. Jangan memasukkannya ke Git atau dokumen. Kalau hilang, pengguna harus menghapus aplikasi lama lagi.
+- SHA-256 sertifikat kunci tetap: `93:CC:21:B9:68:46:AB:04:F9:E0:51:34:C7:42:6B:B2:A1:9E:9A:BE:43:9A:EA:1B:9E:02:F8:80:38:48:EC:61`. Cocokkan dengan `apksigner verify --print-certs` pada APK yang terbit.
+
+## Tanggal Versi dan Pemberitahuan
+
+- `updated_at` di `latest.json` adalah tanggal versi itu pertama terbit. Push yang tidak menaikkan `versionCode` menerbitkan ulang APK-nya, tetapi tanggal dan catatan rilisnya tidak berubah.
+- Setelah APK terbit, `release.yml` menjalankan `php artisan mobile-app:announce`. Perintah ini aman diulang.
 
 ## Gate & Pemeriksaan Python CPU (`deepct-model-server/`)
 

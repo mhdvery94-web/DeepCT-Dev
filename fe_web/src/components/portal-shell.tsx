@@ -12,6 +12,7 @@ import { CreatorCredit } from "@/components/creator-credit";
 import { UiIcon, type IconName } from "@/components/ui-icon";
 import { backend } from "@/lib/client-api";
 import { LanguageToggle, useLocale } from "@/lib/i18n";
+import { languageHeader } from "@/lib/locale-text";
 import { subscribeRealtime, useRealtimeState } from "@/lib/reverb-client";
 import { avatarBackendUrl, type DeepCtUser } from "@/lib/types";
 
@@ -237,6 +238,9 @@ export function PortalShell({ user, children }: { user: DeepCtUser; children: Re
       router.push("/admin/queue");
     } else if (link === "users" && user.role === "admin") {
       router.push("/admin/users");
+    } else if (link === "mobile-app") {
+      // The landing page holds the APK details and the download button.
+      router.push("/?app=android");
     } else if (link === "dashboard") {
       router.push("/dashboard");
     } else if (link.startsWith("predictions/")) {
@@ -255,7 +259,7 @@ export function PortalShell({ user, children }: { user: DeepCtUser; children: Re
     try {
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), 8000);
-      await fetch("/api/auth/logout", { method: "POST", signal: controller.signal }).catch(() => null);
+      await fetch("/api/auth/logout", { method: "POST", signal: controller.signal, headers: languageHeader() }).catch(() => null);
       window.clearTimeout(timer);
     } finally {
       router.replace("/login");

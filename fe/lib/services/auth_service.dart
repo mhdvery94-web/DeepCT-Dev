@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import '../config/api_config.dart';
 import '../models/user_model.dart';
+import 'app_language.dart';
 import 'connection_monitor.dart';
 import 'secure_store.dart';
 
@@ -29,6 +30,7 @@ class AuthService {
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
+          options.headers['Accept-Language'] = AppLanguage.code;
           if (options.path != ApiConfig.login) {
             final token = await getToken();
             if (token != null) {
@@ -76,7 +78,8 @@ class AuthService {
       } else {
         return {
           'success': false,
-          'message': response.data['message'] ?? 'Login failed',
+          'message': response.data['message'] ??
+              AppLanguage.say(id: 'Login gagal.', en: 'Sign in failed.'),
         };
       }
     } on DioException catch (e) {
@@ -150,77 +153,48 @@ class AuthService {
     return await SecureStore.read(_tokenKey);
   }
 
-  /// Handle Dio errors
+  /// Turns a failed request into a sentence in the user's language.
   String _handleError(DioException error) {
     if (error.type == DioExceptionType.connectionTimeout ||
         error.type == DioExceptionType.receiveTimeout ||
         error.type == DioExceptionType.sendTimeout) {
-      return 'Koneksi ke server habis waktu (timeout). Pastikan jaringan internet & VPN NetBird aktif lalu coba lagi.';
+      return AppLanguage.connectionTimedOut;
     }
 
     if (error.type == DioExceptionType.connectionError) {
-      return 'Koneksi ke server terputus. Pastikan jaringan internet & VPN NetBird aktif lalu coba lagi.';
+      return AppLanguage.connectionLost;
     }
 
-    if (error.response != null) {
-      final statusCode = error.response?.statusCode;
-      final data = error.response?.data;
+    final status = error.response?.statusCode;
+    final data = error.response?.data;
 
-      if (statusCode == 401) {
-        return 'Invalid credentials. Please check your email and password.';
-      }
-
-      if (statusCode == 403) {
-        return 'Access denied. You don\'t have permission.';
-      }
-
-      if (statusCode == 422) {
-        // Validation error
-        if (data is Map && data['errors'] != null) {
-          final errors = data['errors'] as Map;
-          return errors.values.first.first.toString();
-        }
-        return data['message'] ?? 'Validation error';
-      }
-
-      // The account is already signed in elsewhere. The server explains what
-      // to do, so show its wording rather than inventing our own.
-      if (statusCode == 409) {
-        return data is Map && data['message'] != null
-            ? data['message'].toString()
-            : 'This account is already signed in on another device.';
-      }
-
-      if (statusCode == 502 || statusCode == 503 || statusCode == 504) {
-        return 'Server sedang tidak dapat dijangkau (HTTP $statusCode). Coba beberapa saat lagi.';
-      }
-
-      if (statusCode == 500) {
-        return 'Server error. Please try again later.';
-      }
-
-      if (data is Map && data['message'] != null) {
-        return data['message'].toString();
-      }
-
-      // A body that is not JSON is almost always ngrok's interstitial, which
-      // it serves with HTTP 200 to anything it takes for a browser. Say so
-      // rather than "An error occurred", which names nothing.
-      if (data is String && data.contains('ngrok')) {
-        return 'The tunnel answered instead of the API. The backend is '
-            'probably not running behind ${ApiConfig.baseUrl}.';
-      }
-
-      return 'The server answered ${statusCode ?? 'oddly'} and this app could '
-          'not read it.';
+    if (status == 500) return AppLanguage.serverError;
+    if (status == 502 || status == 503 || status == 504) {
+      return AppLanguage.serverUnreachable;
     }
 
-    // No response at all, and not one of the network types above: a
-    // `PlatformException` from secure storage used to land here and read as
-    // "An unexpected error occurred", which sent someone through the backend,
-    // the tunnel and the database looking for a fault that was not there.
-    // Name the address and the real error instead.
-    return 'Could not complete the request to ${ApiConfig.baseUrl} '
-        '(${error.error ?? error.type.name}).';
+    // A validation error names the field that needs attention.
+    if (status == 422 && data is Map && data['errors'] is Map) {
+      for (final messages in (data['errors'] as Map).values) {
+        if (messages is List && messages.isNotEmpty) return '${messages.first}';
+      }
+    }
+
+    // Wrong password, inactive account, signed in elsewhere, too many
+    // attempts: the server explains each of them, already translated.
+    if (data is Map && data['message'] is String) {
+      return data['message'] as String;
+    }
+
+    if (status == 401) {
+      return AppLanguage.say(
+        id: 'Email atau kata sandi salah.',
+        en: 'Incorrect email or password.',
+      );
+    }
+
+    // Everything else, including a body that is not JSON. The code is what an
+    // administrator needs to look the failure up.
+    return AppLanguage.requestFailed(status);
   }
 }

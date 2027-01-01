@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { useLocale } from "@/lib/i18n";
+import { errorText, languageHeader } from "@/lib/locale-text";
 
 export function ResetRequestForm() {
   const { tr } = useLocale();
@@ -14,7 +15,7 @@ export function ResetRequestForm() {
     const data = new FormData(form);
     try {
       const response = await fetch("/api/backend/password-reset-requests", {
-        method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", ...languageHeader() },
         body: JSON.stringify({ email: data.get("email"), phone: data.get("phone") }),
       });
       const result = await response.json().catch(() => null);
@@ -32,9 +33,7 @@ export function ResetRequestForm() {
       form.reset();
     } catch (reason) {
       setError(
-        reason instanceof Error
-          ? reason.message
-          : tr("Gagal mengirim permintaan.", "Unable to send the request."),
+        errorText(reason, tr("Gagal mengirim permintaan.", "Unable to send the request.")),
       );
     } finally {
       setBusy(false);

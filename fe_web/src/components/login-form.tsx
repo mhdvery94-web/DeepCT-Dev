@@ -3,6 +3,7 @@
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale } from "@/lib/i18n";
+import { languageHeader } from "@/lib/locale-text";
 import type { DeepCtUser } from "@/lib/types";
 
 export function LoginForm({ nextPath = "/dashboard" }: { nextPath?: string }) {
@@ -35,7 +36,7 @@ export function LoginForm({ nextPath = "/dashboard" }: { nextPath?: string }) {
       const response = await fetch("/api/auth/login", {
         method: "POST",
         signal: controller.signal,
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", ...languageHeader() },
         body: JSON.stringify({
           email: formData.get("email"),
           password: formData.get("password"),

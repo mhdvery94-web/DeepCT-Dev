@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../services/app_language.dart';
+
 /// Test-only directory override so unit tests stay isolated in a temp folder.
 @visibleForTesting
 Directory? downloadDirectoryOverride;
@@ -127,7 +129,12 @@ Future<String> saveVerifiedStream({
     handle = null;
 
     if (digest?.toString() != expectedMd5.toLowerCase()) {
-      throw StateError('Download checksum does not match the server response.');
+      throw StateError(
+        AppLanguage.say(
+          id: 'Berkas yang diunduh tidak utuh. Silakan unduh ulang.',
+          en: 'The downloaded file is incomplete. Please download it again.',
+        ),
+      );
     }
 
     if (useAndroidPublic) {

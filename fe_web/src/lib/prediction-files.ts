@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import type { ModelTask } from "@/lib/sinogram";
+import { say } from "./locale-text.ts";
 
 // Standard 32-bit ZIP bundler in browser caps raw multi-TIFF bundling at 4 GiB - 1;
 // direct .zip uploads have NO fixed size limit (streamed in resumable 32 MiB chunks).
@@ -12,28 +13,30 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
 
 export function validatePredictionFiles(files: File[], task: ModelTask = "frame_interpolation"): "zip" | "tiff" {
   const sinogram = task === "sinogram_restoration";
-  if (!files.length) throw new Error(sinogram ? "Choose one ZIP archive or one or more sinogram TIFFs." : "Choose one ZIP archive or multiple numbered TIFF frames.");
-  if (files.some((file) => !file.size)) throw new Error("Empty files cannot be uploaded.");
+  if (!files.length) throw new Error(sinogram
+    ? say("Pilih satu arsip ZIP atau satu atau beberapa berkas TIFF sinogram.", "Choose one ZIP archive or one or more sinogram TIFFs.")
+    : say("Pilih satu arsip ZIP atau beberapa frame TIFF bernomor.", "Choose one ZIP archive or multiple numbered TIFF frames."));
+  if (files.some((file) => !file.size)) throw new Error(say("Berkas kosong tidak dapat diunggah.", "Empty files cannot be uploaded."));
   if (files.length === 1 && /\.zip$/i.test(files[0].name)) {
     return "zip";
   }
   if (!files.every((file) => /\.tiff?$/i.test(file.name))) {
-    throw new Error("Choose one ZIP archive or TIFF frames only. Do not mix ZIPs and TIFFs.");
+    throw new Error(say("Pilih satu arsip ZIP saja atau frame TIFF saja. Jangan mencampur ZIP dan TIFF.", "Choose one ZIP archive or TIFF frames only. Do not mix ZIPs and TIFFs."));
   }
-  if (!sinogram && files.length < 2) throw new Error("Select at least two numbered TIFF frames.");
+  if (!sinogram && files.length < 2) throw new Error(say("Pilih minimal dua frame TIFF bernomor.", "Select at least two numbered TIFF frames."));
   if (!sinogram && files.some((file) => !/\d/.test(file.name.replace(/\.tiff?$/i, "")))) {
-    throw new Error("Include the frame number in each filename, for example frame_001.tif and frame_005.tif.");
+    throw new Error(say("Cantumkan nomor frame pada setiap nama berkas, misalnya frame_001.tif dan frame_005.tif.", "Include the frame number in each filename, for example frame_001.tif and frame_005.tif."));
   }
   // Sinogram results are named after the source without its extension.
   const names = files.map((file) => sinogram ? file.name.toLowerCase().replace(/\.tiff?$/, "") : file.name.toLowerCase());
-  if (new Set(names).size !== names.length) throw new Error("Each TIFF frame must have a unique filename.");
+  if (new Set(names).size !== names.length) throw new Error(say("Setiap frame TIFF harus memiliki nama berkas yang berbeda.", "Each TIFF frame must have a unique filename."));
   if (files.some((file) => /[\\/\x00]/.test(file.name) || encoder.encode(file.name).length > 255)) {
-    throw new Error("Frame filenames must be simple names of at most 255 bytes.");
+    throw new Error(say("Nama berkas frame tidak boleh memuat garis miring dan paling panjang 255 byte.", "Frame filenames must be simple names of at most 255 bytes."));
   }
   // Browser-side raw TIFF bundling uses standard 32-bit ZIP headers; larger sets should be zipped first (unlimited).
   const size = files.reduce((sum, file) => sum + file.size + 92 + encoder.encode(file.name).length * 2, 22);
   if (size > MAX_BROWSER_RAW_TIFF_BUNDLE_BYTES || files.length > 65535) {
-    throw new Error("For raw TIFF collections above 4 GB, compress them into a .zip archive first and upload the .zip directly (no size limit).");
+    throw new Error(say("Untuk kumpulan TIFF di atas 4 GB, jadikan satu arsip .zip terlebih dahulu, lalu unggah arsip itu (tanpa batas ukuran).", "For raw TIFF collections above 4 GB, compress them into a .zip archive first and upload the .zip directly (no size limit)."));
   }
   return "tiff";
 }

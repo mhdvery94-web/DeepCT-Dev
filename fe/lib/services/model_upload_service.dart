@@ -4,6 +4,15 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import '../utils/archive_source.dart';
 import 'api_client.dart';
+import 'app_language.dart';
+
+/// A model upload that cannot continue, worded for the person uploading.
+class ModelUploadError extends StateError {
+  ModelUploadError(super.message);
+
+  @override
+  String toString() => message;
+}
 
 typedef ModelControl =
     Future<Map<String, dynamic>> Function(
@@ -114,7 +123,7 @@ class ModelUploadService {
 
   void _checkCancel(CancelToken? cancellation) {
     if (cancellation?.isCancelled ?? false) {
-      throw StateError('Upload dijeda; pilih ulang file untuk resume.');
+      throw ModelUploadError(AppLanguage.say(id: 'Unggahan dijeda. Pilih ulang berkas yang sama untuk melanjutkan.', en: 'The upload is paused. Select the same file to resume.'));
     }
   }
 
@@ -125,10 +134,10 @@ class ModelUploadService {
   }) async {
     final name = source.filename.toLowerCase();
     if (!name.endsWith('.h5') && !name.endsWith('.keras')) {
-      throw StateError('Pilih file .h5 / .keras.');
+      throw ModelUploadError(AppLanguage.say(id: 'Pilih berkas bobot .h5 atau .keras.', en: 'Choose a .h5 or .keras weight file.'));
     }
     if (source.length < 8) {
-      throw StateError('File bobot model kosong atau tidak valid.');
+      throw ModelUploadError(AppLanguage.say(id: 'Berkas bobot model kosong atau tidak valid.', en: 'The model weight file is empty or not valid.'));
     }
     final signature = await source.read(0, 8);
     final expected = name.endsWith('.h5')
@@ -139,7 +148,7 @@ class ModelUploadService {
           expected.length,
           (i) => signature[i] == expected[i],
         ).every((v) => v)) {
-      throw StateError('Format file tidak sesuai.');
+      throw ModelUploadError(AppLanguage.say(id: 'Isi berkas bukan format .h5 atau .keras.', en: 'The file is not a valid .h5 or .keras file.'));
     }
     final output = _DigestSink();
     final sink = sha256.startChunkedConversion(output);
@@ -149,7 +158,7 @@ class ModelUploadService {
         final end = min(offset + chunkBytes, source.length);
         final bytes = await source.read(offset, end);
         if (bytes.length != end - offset) {
-          throw StateError('File changed during reading.');
+          throw ModelUploadError(AppLanguage.say(id: 'Isi berkas berubah saat dibaca. Pilih ulang berkasnya.', en: 'The file changed while it was being read. Please select it again.'));
         }
         sink.add(bytes);
         progress((end * 100 / source.length).round());
@@ -166,7 +175,7 @@ class ModelUploadService {
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
         uri.hasFragment) {
-      throw StateError('HTTPS upload URL required.');
+      throw ModelUploadError(AppLanguage.say(id: 'Alamat unggahan harus memakai HTTPS.', en: 'The upload address must use HTTPS.'));
     }
     return uri;
   }
@@ -186,7 +195,7 @@ class ModelUploadService {
         !source.filename.toLowerCase().endsWith(
           (manifest['weight_file'] as String).substring(5),
         )) {
-      throw StateError('File identity/digest differs.');
+      throw ModelUploadError(AppLanguage.say(id: 'Berkas ini berbeda dari berkas pada sesi unggahan.', en: 'This file differs from the one in the upload session.'));
     }
     final path = '/admin/model-uploads/${original['id']}';
     Map<String, dynamic> checked(Map<String, dynamic> session) {
@@ -195,14 +204,14 @@ class ModelUploadService {
           current['sha256'] != digest ||
           current['size_bytes'] != source.length ||
           current['weight_file'] != manifest['weight_file']) {
-        throw StateError('Session identity changed.');
+        throw ModelUploadError(AppLanguage.say(id: 'Sesi unggahan berubah. Mulai ulang unggahan.', en: 'The upload session changed. Please start the upload again.'));
       }
       final offset = session['offset'];
       if (offset is! int || offset < 0 || offset > source.length) {
-        throw StateError('Invalid server offset.');
+        throw ModelUploadError(AppLanguage.say(id: 'Posisi unggahan dari server tidak valid. Coba lagi.', en: 'The server returned an invalid upload position. Please try again.'));
       }
       if (!['uploading', 'uploaded'].contains(session['state'])) {
-        throw StateError('Sesi tidak menerima byte.');
+        throw ModelUploadError(AppLanguage.say(id: 'Sesi unggahan sudah ditutup.', en: 'The upload session is already closed.'));
       }
       return session;
     }
@@ -215,11 +224,11 @@ class ModelUploadService {
     while ((session['offset'] as int) < source.length) {
       _checkCancel(cancellation);
       final offset = session['offset'] as int;
-      if (offset < 0) throw StateError('Invalid server offset.');
+      if (offset < 0) throw ModelUploadError(AppLanguage.say(id: 'Posisi unggahan dari server tidak valid. Coba lagi.', en: 'The server returned an invalid upload position. Please try again.'));
       final end = min(offset + chunkBytes, source.length);
       final bytes = await source.read(offset, end);
       if (bytes.length != end - offset) {
-        throw StateError('File changed during upload.');
+        throw ModelUploadError(AppLanguage.say(id: 'Isi berkas berubah saat dibaca. Pilih ulang berkasnya.', en: 'The file changed while it was being read. Please select it again.'));
       }
       try {
         final received = await direct(
@@ -229,7 +238,7 @@ class ModelUploadService {
           bytes,
           cancellation,
         );
-        if (received != end) throw StateError('Invalid server offset.');
+        if (received != end) throw ModelUploadError(AppLanguage.say(id: 'Posisi unggahan dari server tidak valid. Coba lagi.', en: 'The server returned an invalid upload position. Please try again.'));
         session = {...session, 'offset': received};
         retries = 0;
       } catch (_) {

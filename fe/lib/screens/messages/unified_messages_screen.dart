@@ -215,8 +215,8 @@ class _UnifiedMessagesScreenState extends State<UnifiedMessagesScreen>
         if (!silent) {
           _error = LocaleProvider.tr(
             context,
-            id: 'Gagal memuat percakapan: $e',
-            en: 'Failed to load conversations: $e',
+            id: 'Gagal memuat percakapan. ${readableError(e)}',
+            en: 'Failed to load conversations. ${readableError(e)}',
             listen: false,
           );
         }

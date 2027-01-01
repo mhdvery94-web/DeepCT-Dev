@@ -131,7 +131,7 @@
   .site-nav > a:not(.button)::after { display: none; }
   .site-nav__login { margin-top: 10px; }
   .header-hamburger-wrap { display: none; }
-  .site-nav__mobile-item { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 10px 0; border: 0; border-bottom: 1px solid rgba(255, 255, 255, .1); background: transparent; color: #cfe0f2; font: inherit; font-size: 13px; text-align: left; }
+  .site-nav__mobile-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px; width: 100%; padding: 10px 0; border: 0; border-bottom: 1px solid rgba(255, 255, 255, .1); background: transparent; color: #cfe0f2; font: inherit; font-size: 13px; text-align: left; }
   .site-nav__mobile-item small { color: #5eead4; font-size: 11px; }
   .bl-about__layout, .bl-join__layout { grid-template-columns: 1fr; }
 }

@@ -3,12 +3,14 @@ import { NextResponse, type NextRequest } from "next/server";
 import { apiUrl, publicApiBaseUrl } from "@/lib/api";
 import { AUTH_COOKIE_NAME } from "@/lib/auth-constants";
 import { buildPredictionDownload } from "@/lib/prediction-download";
+import { sayTo } from "@/lib/locale-text";
 import { hasTrustedOrigin } from "@/lib/request-security";
 
 const METHODS_WITHOUT_BODY = new Set(["GET", "HEAD"]);
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const REQUEST_HEADERS = [
   "accept",
+  "accept-language",
   "content-length",
   "content-type",
   "range",
@@ -22,6 +24,7 @@ const RESPONSE_HEADERS = [
   "accept-ranges",
   "cache-control",
   "content-disposition",
+  "content-language",
   "content-length",
   "content-range",
   "content-type",
@@ -41,7 +44,7 @@ async function handler(
 ) {
   if (MUTATING_METHODS.has(request.method) && !hasTrustedOrigin(request)) {
     return NextResponse.json(
-      { success: false, message: "Origin permintaan tidak diizinkan." },
+      { success: false, message: sayTo(request, "Asal permintaan tidak diizinkan.", "The request origin is not allowed.") },
       { status: 403 },
     );
   }
@@ -107,7 +110,7 @@ async function handler(
     });
   } catch {
     return NextResponse.json(
-      { success: false, message: "Laravel API sedang tidak dapat dihubungi." },
+      { success: false, message: sayTo(request, "Server sedang tidak dapat dijangkau. Coba beberapa saat lagi.", "The server cannot be reached right now. Please try again in a moment.") },
       { status: 502 },
     );
   }

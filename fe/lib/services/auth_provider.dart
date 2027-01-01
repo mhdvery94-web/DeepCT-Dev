@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import '../models/user_model.dart';
+import 'app_language.dart';
 import 'auth_service.dart';
 import 'reverb_client.dart';
 
@@ -14,11 +15,13 @@ import 'reverb_client.dart';
 /// fault that was not there, when the answer was to install a newer build.
 String loginFailureMessage(Object error) {
   if (error is TypeError) {
-    return 'This version of the app cannot read what the server sent. '
-        'Please install the latest build.';
+    return AppLanguage.say(
+      id: 'Versi aplikasi ini tidak dapat membaca jawaban server. Pasang versi terbaru dari deepct-ai.com.',
+      en: 'This version of the app cannot read what the server sent. Please install the latest version from deepct-ai.com.',
+    );
   }
 
-  return 'An unexpected error occurred';
+  return AppLanguage.unexpected;
 }
 
 class AuthProvider with ChangeNotifier {

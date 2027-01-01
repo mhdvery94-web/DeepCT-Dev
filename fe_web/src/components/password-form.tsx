@@ -3,6 +3,7 @@
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale } from "@/lib/i18n";
+import { errorText, languageHeader } from "@/lib/locale-text";
 
 export function PasswordForm() {
   const router = useRouter();
@@ -29,7 +30,7 @@ export function PasswordForm() {
     try {
       const response = await fetch("/api/backend/me/password", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", ...languageHeader() },
         body: JSON.stringify({
           current_password: values.get("current_password"),
           password,
@@ -62,10 +63,7 @@ export function PasswordForm() {
       setState({
         submitting: false,
         error: true,
-        message:
-          error instanceof Error
-            ? error.message
-            : tr("Terjadi kesalahan tak terduga.", "An unexpected error occurred."),
+        message: errorText(error, tr("Terjadi kesalahan.", "An unexpected error occurred.")),
       });
     }
   }
