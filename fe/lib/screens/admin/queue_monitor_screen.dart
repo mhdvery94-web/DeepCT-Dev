@@ -150,8 +150,8 @@ class _QueueMonitorScreenState extends State<QueueMonitorScreen>
       if (!mounted) return;
       final msg = LocaleProvider.tr(
         context,
-        id: 'Gagal memuat antrean: $e',
-        en: 'Failed to load queue: $e',
+        id: 'Gagal memuat antrean. Silakan coba lagi.',
+        en: 'Failed to load queue. Please try again.',
         listen: false,
       );
       setState(() {

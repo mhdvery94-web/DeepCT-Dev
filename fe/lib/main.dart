@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'theme/app_theme.dart';
+import 'services/app_installer.dart';
 import 'services/app_update.dart';
 import 'services/auth_provider.dart';
 import 'services/connection_monitor.dart';
@@ -141,7 +142,11 @@ class _AppInitializerState extends State<AppInitializer>
   }
 
   Future<void> _checkForUpdate() async {
-    await AppUpdate.instance.check();
+    final update = AppUpdate.instance;
+    await update.check();
+    if (update.latest != null && !update.updateAvailable) {
+      AppInstaller.instance.cleanUp();
+    }
     _announceUpdate();
   }
 

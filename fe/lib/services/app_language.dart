@@ -19,6 +19,11 @@ abstract final class AppLanguage {
     en: 'The connection to the server timed out. Check your internet connection, then try again.',
   );
 
+  static String get storageProblem => say(
+    id: 'Berkas tidak dapat disimpan. Periksa ruang penyimpanan perangkat, lalu coba lagi.',
+    en: 'The file could not be saved. Check the free space on your device, then try again.',
+  );
+
   static String get serverUnreachable => say(
     id: 'Server sedang tidak dapat dijangkau. Coba beberapa saat lagi.',
     en: 'The server cannot be reached right now. Please try again in a moment.',

@@ -87,8 +87,8 @@ class _AccessRequestsScreenState extends State<AccessRequestsScreen> {
       setState(() {
         _error = LocaleProvider.tr(
           context,
-          id: 'Gagal memuat permintaan akses: $e',
-          en: 'Failed to load access requests: $e',
+          id: 'Gagal memuat permintaan akses. Silakan coba lagi.',
+          en: 'Failed to load access requests. Please try again.',
           listen: false,
         );
         _isLoading = false;

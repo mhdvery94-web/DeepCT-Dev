@@ -789,9 +789,23 @@ jobs:
           TMP_APK="${RELEASE_DIR}/.${FILENAME}.tmp.${GITHUB_RUN_ID}"
           TARGET_APK="${RELEASE_DIR}/${FILENAME}"
 
-          cp dist/brin-neutron-ct.apk "$TMP_APK"
-          chmod 644 "$TMP_APK"
-          mv -f "$TMP_APK" "$TARGET_APK"
+          # A published version never changes. Patches are made from its exact
+          # bytes, and two builds of the same version are not identical.
+          if [ -f "$TARGET_APK" ]; then
+            echo "$FILENAME is already published; keeping it."
+          else
+            cp dist/brin-neutron-ct.apk "$TMP_APK"
+            chmod 644 "$TMP_APK"
+            mv -f "$TMP_APK" "$TARGET_APK"
+          fi
+
+          # Keep the 3 most recent APKs on Raspberry Pi so storage stays tidy across releases.
+          ls -1t "${RELEASE_DIR}"/*.apk 2>/dev/null | tail -n +4 | xargs -r rm -f
+
+          # The checksum the app verifies, and a small patch from each older
+          # APK signed with the same key.
+          TMP_PATCHES="$(mktemp)"
+          nice -n 19 python3 scripts/apk_patch.py "$RELEASE_DIR" "$FILENAME" "$VERSION_CODE" > "$TMP_PATCHES"
 
           TMP_JSON="${RELEASE_DIR}/.latest.json.tmp.${GITHUB_RUN_ID}"
           UPDATED_AT="$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"
@@ -814,14 +828,12 @@ jobs:
               "version_code" => (int) $argv[3],
               "updated_at" => $argv[4],
               "release_notes" => $argv[5],
-            ];
+            ] + json_decode((string) file_get_contents($argv[8]), true, 8, JSON_THROW_ON_ERROR);
             file_put_contents($argv[6], json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
-          ' "$FILENAME" "$VERSION_NAME" "$VERSION_CODE" "$UPDATED_AT" "$NOTES" "$TMP_JSON" "${RELEASE_DIR}/latest.json"
+          ' "$FILENAME" "$VERSION_NAME" "$VERSION_CODE" "$UPDATED_AT" "$NOTES" "$TMP_JSON" "${RELEASE_DIR}/latest.json" "$TMP_PATCHES"
+          rm -f "$TMP_PATCHES"
           chmod 644 "$TMP_JSON"
           mv -f "$TMP_JSON" "${RELEASE_DIR}/latest.json"
-
-          # Keep the 3 most recent APKs on Raspberry Pi so storage stays tidy across releases.
-          ls -1t "${RELEASE_DIR}"/*.apk 2>/dev/null | tail -n +4 | xargs -r rm -f
 
           echo "Published $FILENAME to $RELEASE_DIR"
 

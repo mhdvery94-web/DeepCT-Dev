@@ -92,8 +92,8 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
       setState(() {
         _error = LocaleProvider.tr(
           context,
-          id: 'Gagal memuat pengguna: $e',
-          en: 'Failed to load users: $e',
+          id: 'Gagal memuat pengguna. Silakan coba lagi.',
+          en: 'Failed to load users. Please try again.',
           listen: false,
         );
         _isLoading = false;

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../services/api_client.dart';
 import '../services/app_language.dart';
 
 /// Test-only directory override so unit tests stay isolated in a temp folder.
@@ -14,6 +15,17 @@ Directory? downloadDirectoryOverride;
 
 const MethodChannel _androidDownloadsChannel = MethodChannel(
   'id.go.brin.neutronct/downloads',
+);
+
+String get _downloading =>
+    AppLanguage.say(id: 'Mengunduh', en: 'Downloading');
+
+String get _downloadFinished =>
+    AppLanguage.say(id: 'Unduhan selesai', en: 'Download complete');
+
+String _savedAs(String filename) => AppLanguage.say(
+  id: 'Tersimpan di Download/$filename',
+  en: 'Saved to Download/$filename',
 );
 
 int _nextNotificationId() =>
@@ -67,7 +79,7 @@ Future<String> saveVerifiedStream({
     await _invokeAndroidQuiet('ensureNotificationPermission');
     await _invokeAndroidQuiet('updateProgress', {
       'id': notificationId,
-      'title': 'Mengunduh berkas DeepCT-AI',
+      'title': _downloading,
       'filename': filename,
       'progress': 0,
       'max': 100,
@@ -115,7 +127,7 @@ Future<String> saveVerifiedStream({
           lastNotifAt = now;
           await _invokeAndroidQuiet('updateProgress', {
             'id': notificationId,
-            'title': 'Mengunduh berkas DeepCT-AI',
+            'title': _downloading,
             'filename': filename,
             'progress': pct,
             'max': 100,
@@ -140,7 +152,10 @@ Future<String> saveVerifiedStream({
     if (useAndroidPublic) {
       await _invokeAndroidQuiet('updateProgress', {
         'id': notificationId,
-        'title': 'Menyimpan ke folder Download…',
+        'title': AppLanguage.say(
+          id: 'Menyimpan ke folder Download…',
+          en: 'Saving to the Download folder…',
+        ),
         'filename': filename,
         'progress': 100,
         'max': 100,
@@ -153,8 +168,8 @@ Future<String> saveVerifiedStream({
               'filename': filename,
               'mimeType': mimeType,
               'notificationId': notificationId,
-              'notifyTitle': 'Unduhan selesai',
-              'notifyBody': 'Tersimpan di Download/$filename',
+              'notifyTitle': _downloadFinished,
+              'notifyBody': _savedAs(filename),
             });
         final displayPath = result?['displayPath']?.toString();
         if (displayPath != null && displayPath.isNotEmpty) {
@@ -173,8 +188,8 @@ Future<String> saveVerifiedStream({
     if (useAndroidPublic) {
       await _invokeAndroidQuiet('showError', {
         'notificationId': notificationId,
-        'title': 'Unduhan gagal',
-        'message': '$filename: $e',
+        'title': AppLanguage.say(id: 'Unduhan gagal', en: 'Download failed'),
+        'message': '$filename. ${transferError(e)}',
       });
     }
     rethrow;
@@ -216,8 +231,8 @@ Future<String?> _saveViaAndroidPublicDownloads({
           'filename': filename,
           'mimeType': mimeType,
           'notificationId': notificationId,
-          'notifyTitle': 'Unduhan selesai',
-          'notifyBody': 'Tersimpan di Download/$filename',
+          'notifyTitle': _downloadFinished,
+          'notifyBody': _savedAs(filename),
         });
     final displayPath = result?['displayPath']?.toString();
     if (displayPath != null && displayPath.isNotEmpty) {

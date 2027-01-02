@@ -66,6 +66,7 @@ Route::get('/news/{id}/video', [NewsController::class, 'video'])->name('api.news
 // Latest Android APK metadata & direct download for the landing page menu.
 Route::get('/mobile-app/latest', [MobileReleaseController::class, 'latest'])->name('api.mobile-app.latest');
 Route::get('/mobile-app/latest/download', [MobileReleaseController::class, 'download'])->name('api.mobile-app.download');
+Route::get('/mobile-app/latest/patch/{from}', [MobileReleaseController::class, 'patch'])->whereNumber('from')->name('api.mobile-app.patch');
 
 // Public Reverb WebSocket discovery (exposes public app key only, never secret).
 Route::get('/realtime/config', function () {

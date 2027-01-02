@@ -92,8 +92,8 @@ class _NewsManagementScreenState extends State<NewsManagementScreen> {
       setState(() {
         _error = LocaleProvider.tr(
           context,
-          id: 'Gagal memuat berita: $e',
-          en: 'Failed to load news: $e',
+          id: 'Gagal memuat berita. Silakan coba lagi.',
+          en: 'Failed to load news. Please try again.',
           listen: false,
         );
         _isLoading = false;

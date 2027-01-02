@@ -99,8 +99,8 @@ class _UserHomeScreenState extends State<UserHomeScreen> {
         if (_initialLoading) {
           _error = LocaleProvider.tr(
             context,
-            id: 'Gagal memuat ringkasan peneliti: $e',
-            en: 'Failed to load researcher summary: $e',
+            id: 'Gagal memuat ringkasan peneliti. Silakan coba lagi.',
+            en: 'Failed to load researcher summary. Please try again.',
             listen: false,
           );
         }

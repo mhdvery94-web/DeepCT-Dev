@@ -99,6 +99,11 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
     finalizedBy(renameReleaseApk)
 }
 
+dependencies {
+    // FileProvider, for handing the downloaded update to Android's installer.
+    implementation("androidx.core:core:1.13.1")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

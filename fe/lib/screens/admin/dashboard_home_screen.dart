@@ -126,8 +126,8 @@ class _DashboardHomeScreenState extends State<DashboardHomeScreen> {
         if (_initialLoading) {
           _error = LocaleProvider.tr(
             context,
-            id: 'Gagal memuat dasbor administrator: $e',
-            en: 'Failed to load admin dashboard: $e',
+            id: 'Gagal memuat dasbor administrator. Silakan coba lagi.',
+            en: 'Failed to load admin dashboard. Please try again.',
             listen: false,
           );
         }

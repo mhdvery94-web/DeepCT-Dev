@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:fe/services/app_installer.dart';
 import 'package:fe/services/app_language.dart';
 import 'package:fe/services/app_update.dart';
 import 'package:fe/widgets/app_update_dialog.dart';
@@ -14,8 +17,60 @@ Map<String, dynamic> _published(int code, {String name = '9.9.0'}) => {
   'download_url': '/api/mobile-app/latest/download',
 };
 
+/// What a server with patches publishes.
+Map<String, dynamic> _checkable(int code, {int from = AppVersion.code}) => {
+  ..._published(code),
+  'size_bytes': 61700000,
+  'sha256': 'a' * 64,
+  'patches': [
+    {
+      'from_version_code': from,
+      'from_sha256': 'b' * 64,
+      'sha256': 'c' * 64,
+      'size_bytes': 3949004,
+      'download_url': '/api/mobile-app/latest/patch/$from',
+    },
+  ],
+};
+
+class _FakeInstaller extends AppInstaller {
+  _FakeInstaller(this.steps)
+    : super(fetch: (_) async => const Stream<Uint8List>.empty());
+
+  /// Each call to [prepare] runs the next one.
+  final List<Future<File?> Function(bool Function(double?) onProgress)> steps;
+  int opened = 0;
+
+  @override
+  Future<File?> prepare(
+    AppRelease release, {
+    required bool Function(double? share) onProgress,
+  }) => steps.removeAt(0)(onProgress);
+
+  @override
+  Future<void> open(File apk) async => opened++;
+}
+
+Future<void> _openDialog(WidgetTester tester, AppRelease release) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Builder(
+        builder: (context) => TextButton(
+          onPressed: () => showAppUpdateDialog(context, release),
+          child: const Text('buka'),
+        ),
+      ),
+    ),
+  );
+  await tester.tap(find.text('buka'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
-  tearDown(() => AppLanguage.code = 'id');
+  tearDown(() {
+    AppLanguage.code = 'id';
+    AppInstaller.instance = AppInstaller();
+  });
 
   test('the version in the app is the version in pubspec.yaml', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
@@ -40,6 +95,25 @@ void main() {
       isNull,
     );
     expect(AppRelease.tryParse(_published(AppVersion.code))!.isNewer, isFalse);
+  });
+
+  test('offers the patch for this build, or else the complete file', () {
+    final small = AppRelease.tryParse(_checkable(AppVersion.code + 1))!;
+    expect(small.installsInApp, isTrue);
+    expect(small.downloadBytes, 3949004);
+    expect('${small.patch!.downloadUrl}', endsWith('/latest/patch/${AppVersion.code}'));
+
+    final other = AppRelease.tryParse(_checkable(AppVersion.code + 1, from: 3))!;
+    expect(other.patch, isNull);
+    expect(other.downloadBytes, 61700000);
+
+    // Nothing to check the file against, so the browser handles it.
+    final old = AppRelease.tryParse({
+      ..._checkable(AppVersion.code + 1),
+      'sha256': null,
+    })!;
+    expect(old.installsInApp, isFalse);
+    expect(old.patch, isNull);
   });
 
   test('announces a newer version once and asks again only after six hours', () async {
@@ -79,23 +153,7 @@ void main() {
   });
 
   testWidgets('the dialog shows both versions, the date and the download button', (tester) async {
-    Future<void> open(int code) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Builder(
-            builder: (context) => TextButton(
-              onPressed: () =>
-                  showAppUpdateDialog(context, AppRelease.tryParse(_published(code))!),
-              child: const Text('buka'),
-            ),
-          ),
-        ),
-      );
-      await tester.tap(find.text('buka'));
-      await tester.pumpAndSettle();
-    }
-
-    await open(AppVersion.code + 1);
+    await _openDialog(tester, AppRelease.tryParse(_published(AppVersion.code + 1))!);
     expect(find.text('Versi baru tersedia'), findsOneWidget);
     expect(find.text('Versi terpasang: ${AppVersion.name}'), findsOneWidget);
     expect(find.text('Versi terbaru: 9.9.0'), findsOneWidget);
@@ -104,8 +162,62 @@ void main() {
     await tester.tap(find.text('Nanti'));
     await tester.pumpAndSettle();
 
-    await open(AppVersion.code);
+    await _openDialog(tester, AppRelease.tryParse(_published(AppVersion.code))!);
     expect(find.text('Aplikasi sudah terbaru'), findsOneWidget);
     expect(find.text('Unduh'), findsNothing);
+    expect(find.text('Perbarui'), findsNothing);
+  });
+
+  testWidgets('updates inside the app: failure, retry, progress, install', (tester) async {
+    late bool Function(double?) report;
+    final done = Completer<File?>();
+    final installer = _FakeInstaller([
+      (_) async => throw const FileSystemException('No space left on device'),
+      (onProgress) {
+        report = onProgress;
+        return done.future;
+      },
+    ]);
+    AppInstaller.instance = installer;
+    await _openDialog(tester, AppRelease.tryParse(_checkable(AppVersion.code + 1))!);
+    expect(find.text('Ukuran unduhan: 3,9 MB'), findsOneWidget);
+
+    await tester.tap(find.text('Perbarui'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Periksa ruang penyimpanan'), findsOneWidget);
+    expect(find.textContaining('No space'), findsNothing);
+
+    await tester.tap(find.text('Perbarui'));
+    await tester.pump();
+    expect(find.textContaining('Periksa ruang penyimpanan'), findsNothing);
+    expect(report(0.42), isTrue);
+    await tester.pump();
+    expect(find.text('Mengunduh 42%'), findsOneWidget);
+    expect(find.text('Batal'), findsOneWidget);
+    report(1);
+    await tester.pump();
+    expect(find.text('Menyiapkan pembaruan…'), findsOneWidget);
+
+    done.complete(File('deepct-ai.apk'));
+    await tester.pumpAndSettle();
+    expect(installer.opened, 1);
+    await tester.tap(find.text('Pasang'));
+    expect(installer.opened, 2);
+  });
+
+  testWidgets('cancelling stops the download', (tester) async {
+    late bool Function(double?) report;
+    AppInstaller.instance = _FakeInstaller([
+      (onProgress) {
+        report = onProgress;
+        return Completer<File?>().future;
+      },
+    ]);
+    await _openDialog(tester, AppRelease.tryParse(_checkable(AppVersion.code + 1))!);
+    await tester.tap(find.text('Perbarui'));
+    await tester.pump();
+    await tester.tap(find.text('Batal'));
+    await tester.pumpAndSettle();
+    expect(report(0.5), isFalse);
   });
 }

@@ -280,9 +280,11 @@ class PredictionService {
     CancelToken? cancelToken,
   }) async {
     if (!pending.matches(size: source.length, digest: await digestOf(source))) {
-      throw const ApiException(
-        'That is a different archive. Choose the same file, or discard the '
-        'unfinished upload and start again.',
+      throw ApiException(
+        AppLanguage.say(
+          id: 'Berkas ini berbeda dari unggahan yang terputus. Pilih berkas yang sama, atau buang unggahan itu lalu mulai lagi.',
+          en: 'This is not the file of the interrupted upload. Choose the same file, or discard that upload and start again.',
+        ),
       );
     }
 
@@ -326,8 +328,8 @@ class PredictionService {
     try {
       while (offset < total) {
         if (cancelToken?.isCancelled == true) {
-          throw const ApiException(
-            'Proses dibatalkan oleh pengguna.',
+          throw ApiException(
+            AppLanguage.say(id: 'Unggahan dibatalkan.', en: 'The upload was cancelled.'),
             errorCode: 'cancelled',
           );
         }
@@ -463,9 +465,7 @@ class PredictionService {
     final expected = result.headers.value('x-checksum-md5');
     if (expected == null || !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(expected)) {
       await result.bytes.listen((_) {}).cancel();
-      throw const ApiException(
-        'The server did not provide a valid download checksum.',
-      );
+      throw ApiException(AppLanguage.serverError);
     }
 
     final shortJob = jobId.split('-').first;
@@ -486,15 +486,8 @@ class PredictionService {
       );
 
       return DownloadedArchive(filename: filename, location: location);
-    } on StateError catch (e) {
-      throw ApiException(e.message);
     } catch (e) {
-      throw ApiException(
-        AppLanguage.say(
-          id: 'Hasil unduhan gagal disimpan. Periksa ruang penyimpanan perangkat, lalu coba lagi.',
-          en: 'The download could not be saved. Check the free space on your device, then try again.',
-        ),
-      );
+      throw ApiException(transferError(e));
     }
   }
 }

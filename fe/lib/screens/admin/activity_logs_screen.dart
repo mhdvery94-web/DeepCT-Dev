@@ -108,8 +108,8 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
       setState(() {
         _error = LocaleProvider.tr(
           context,
-          id: 'Gagal memuat log aktivitas: $e',
-          en: 'Failed to load activity logs: $e',
+          id: 'Gagal memuat log aktivitas. Silakan coba lagi.',
+          en: 'Failed to load activity logs. Please try again.',
           listen: false,
         );
         _isLoading = false;

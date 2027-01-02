@@ -35,6 +35,8 @@ class MobileReleaseController extends Controller
                     'updated_at' => null,
                     'release_notes' => null,
                     'download_url' => null,
+                    'sha256' => null,
+                    'patches' => [],
                 ],
             ]);
         }
@@ -50,6 +52,16 @@ class MobileReleaseController extends Controller
                 'updated_at' => $release['updated_at'],
                 'release_notes' => $release['release_notes'],
                 'download_url' => '/api/mobile-app/latest/download',
+                'sha256' => $release['sha256'],
+                // Small files that turn an older APK into this one. The app
+                // picks the one made for its own build, if there is one.
+                'patches' => array_map(static fn (array $patch): array => [
+                    'from_version_code' => $patch['from_version_code'],
+                    'from_sha256' => $patch['from_sha256'],
+                    'size_bytes' => $patch['size_bytes'],
+                    'sha256' => $patch['sha256'],
+                    'download_url' => '/api/mobile-app/latest/patch/' . $patch['from_version_code'],
+                ], $release['patches']),
             ],
         ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
@@ -76,6 +88,52 @@ class MobileReleaseController extends Controller
         );
     }
 
+    /** GET /api/mobile-app/latest/patch/{from} */
+    public function patch(int $from)
+    {
+        foreach ($this->resolveLatest()['patches'] ?? [] as $patch) {
+            if ($patch['from_version_code'] === $from) {
+                return response()->download($patch['full_path'], $patch['filename'], [
+                    'Content-Type' => 'application/octet-stream',
+                    'Cache-Control' => 'no-cache, must-revalidate',
+                ]);
+            }
+        }
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Berkas pembaruan untuk versi ini tidak tersedia.',
+        ], 404);
+    }
+
+    /**
+     * The patches listed in latest.json whose files are really there.
+     *
+     * @return list<array{from_version_code: int, from_sha256: string, filename: string, size_bytes: int, sha256: string, full_path: string}>
+     */
+    private function patches(string $dir, mixed $listed): array
+    {
+        $patches = [];
+        foreach (is_array($listed) ? $listed : [] as $patch) {
+            $name = basename((string) ($patch['filename'] ?? ''));
+            $path = $dir . DIRECTORY_SEPARATOR . $name;
+            if (!str_ends_with($name, '.patch') || !is_file($path)
+                || !isset($patch['from_version_code'], $patch['from_sha256'], $patch['sha256'])) {
+                continue;
+            }
+            $patches[] = [
+                'from_version_code' => (int) $patch['from_version_code'],
+                'from_sha256' => (string) $patch['from_sha256'],
+                'filename' => $name,
+                'size_bytes' => (int) filesize($path),
+                'sha256' => (string) $patch['sha256'],
+                'full_path' => $path,
+            ];
+        }
+
+        return $patches;
+    }
+
     /**
      * @return array{
      *     version_name: string,
@@ -85,6 +143,8 @@ class MobileReleaseController extends Controller
      *     updated_at: string,
      *     release_notes: ?string,
      *     full_path: string,
+     *     sha256: ?string,
+     *     patches: list<array<string, mixed>>,
      * }|null
      */
     private function resolveLatest(): ?array
@@ -109,6 +169,8 @@ class MobileReleaseController extends Controller
                         'updated_at' => (string) ($decoded['updated_at'] ?? gmdate('c', (int) filemtime($fullPath))),
                         'release_notes' => isset($decoded['release_notes']) ? (string) $decoded['release_notes'] : null,
                         'full_path' => $fullPath,
+                        'sha256' => isset($decoded['sha256']) ? (string) $decoded['sha256'] : null,
+                        'patches' => $this->patches($dir, $decoded['patches'] ?? []),
                     ];
                 }
             }
@@ -142,6 +204,8 @@ class MobileReleaseController extends Controller
             'updated_at' => gmdate('c', (int) filemtime($chosen)),
             'release_notes' => null,
             'full_path' => $chosen,
+            'sha256' => null,
+            'patches' => [],
         ];
     }
 

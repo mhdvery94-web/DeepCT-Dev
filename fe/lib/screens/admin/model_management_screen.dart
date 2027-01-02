@@ -102,8 +102,8 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
         if (!silent) {
           _error = LocaleProvider.tr(
             context,
-            id: 'Gagal memuat model: $e',
-            en: 'Failed to load models: $e',
+            id: 'Gagal memuat model. Silakan coba lagi.',
+            en: 'Failed to load models. Please try again.',
             listen: false,
           );
         }

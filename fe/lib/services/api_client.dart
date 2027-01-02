@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:io' show FileSystemException;
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import '../config/api_config.dart';
 import 'app_language.dart';
 import 'connection_monitor.dart';
@@ -377,6 +379,14 @@ class ApiClient {
     return ApiException(AppLanguage.requestFailed(status), statusCode: status);
   }
 }
+
+/// Why a download stopped: the server, the phone's storage, or else the
+/// connection, which fails with a different exception on every platform.
+String transferError(Object error) => switch (error) {
+  ApiException() || StateError() => readableError(error),
+  FileSystemException() || PlatformException() => AppLanguage.storageProblem,
+  _ => AppLanguage.connectionLost,
+};
 
 /// What to show for anything a screen caught. Library wording such as
 /// `DioException [unknown]` or `Bad state:` never reaches the user.

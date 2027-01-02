@@ -58,8 +58,8 @@ class _DiskManagementScreenState extends State<DiskManagementScreen> {
       setState(() {
         _error = LocaleProvider.tr(
           context,
-          id: 'Gagal memuat status penyimpanan: $e',
-          en: 'Failed to load storage status: $e',
+          id: 'Gagal memuat status penyimpanan. Silakan coba lagi.',
+          en: 'Failed to load storage status. Please try again.',
           listen: false,
         );
         _loading = false;

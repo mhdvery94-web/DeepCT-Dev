@@ -64,8 +64,8 @@ class _UserActivityScreenState extends State<UserActivityScreen> {
       setState(() {
         _error = LocaleProvider.trFallbackEn(
           context,
-          id: 'Gagal memuat aktivitas: $e',
-          en: 'Failed to load activity: $e',
+          id: 'Gagal memuat aktivitas. Silakan coba lagi.',
+          en: 'Failed to load activity. Please try again.',
           listen: false,
         );
         _isLoading = false;

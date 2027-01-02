@@ -9,8 +9,23 @@ import 'app_language.dart';
 ///
 /// Kept equal to `version:` in pubspec.yaml by `test/app_update_test.dart`.
 abstract final class AppVersion {
-  static const String name = '2.2.0';
-  static const int code = 25;
+  static const String name = '2.3.0';
+  static const int code = 26;
+}
+
+/// A small file that turns the installed build into the new one.
+class AppPatch {
+  final String fromSha256;
+  final String sha256;
+  final int sizeBytes;
+  final Uri downloadUrl;
+
+  const AppPatch({
+    required this.fromSha256,
+    required this.sha256,
+    required this.sizeBytes,
+    required this.downloadUrl,
+  });
 }
 
 /// The Android app currently offered on the website.
@@ -19,12 +34,23 @@ class AppRelease {
   final int versionCode;
   final DateTime? updatedAt;
   final Uri downloadUrl;
+  final int? sizeBytes;
+
+  /// Null on servers that do not publish it. The app then cannot check the
+  /// file, so it leaves the download to the browser.
+  final String? sha256;
+
+  /// Null when there is none for this build; the complete APK is used instead.
+  final AppPatch? patch;
 
   const AppRelease({
     required this.versionName,
     required this.versionCode,
     required this.updatedAt,
     required this.downloadUrl,
+    this.sizeBytes,
+    this.sha256,
+    this.patch,
   });
 
   /// Null when nothing is published or the answer cannot be read. A failed
@@ -36,17 +62,60 @@ class AppRelease {
     final path = data['download_url'];
     if (name is! String || code is! int || path is! String) return null;
 
-    final url = Uri.parse(baseUrl).resolve(path);
-    // The APK only ever comes from the API this build already talks to.
-    if (url.host != Uri.parse(baseUrl).host) return null;
+    final url = _resolve(baseUrl, path);
+    if (url == null) return null;
+
+    final sha256 = _sha256(data['sha256']);
+    final size = data['size_bytes'];
 
     return AppRelease(
       versionName: name,
       versionCode: code,
       updatedAt: DateTime.tryParse('${data['updated_at']}'),
       downloadUrl: url,
+      sizeBytes: size is int ? size : null,
+      sha256: sha256,
+      patch: sha256 == null ? null : _patch(data['patches'], baseUrl),
     );
   }
+
+  /// The APK only ever comes from the API this build already talks to.
+  static Uri? _resolve(String baseUrl, String path) {
+    final base = Uri.parse(baseUrl);
+    final url = base.resolve(path);
+    return url.host == base.host && url.scheme == base.scheme ? url : null;
+  }
+
+  static String? _sha256(Object? value) =>
+      value is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(value) ? value : null;
+
+  /// The patch made for this very build, if the server lists one.
+  static AppPatch? _patch(Object? listed, String baseUrl) {
+    if (listed is! List) return null;
+    for (final entry in listed) {
+      if (entry is! Map || entry['from_version_code'] != AppVersion.code) continue;
+      final from = _sha256(entry['from_sha256']);
+      final sha256 = _sha256(entry['sha256']);
+      final size = entry['size_bytes'];
+      final path = entry['download_url'];
+      if (from == null || sha256 == null || size is! int || path is! String) return null;
+      final url = _resolve(baseUrl, path);
+      if (url == null) return null;
+      return AppPatch(
+        fromSha256: from,
+        sha256: sha256,
+        sizeBytes: size,
+        downloadUrl: url,
+      );
+    }
+    return null;
+  }
+
+  /// Whether the app can fetch, check and install this version itself.
+  bool get installsInApp => sha256 != null;
+
+  /// What the user is about to download.
+  int? get downloadBytes => patch?.sizeBytes ?? sizeBytes;
 
   bool get isNewer => versionCode > AppVersion.code;
 

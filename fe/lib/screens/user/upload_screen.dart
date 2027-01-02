@@ -338,14 +338,14 @@ class _UploadScreenState extends State<UploadScreen> {
           _uploadError = null;
         });
         await previous?.close();
-      } catch (e) {
+      } catch (_) {
         if (!mounted) return;
         setState(() {
           _bundling = false;
           _uploadError = LocaleProvider.tr(
             context,
-            id: 'Gagal menyiapkan berkas TIFF: $e',
-            en: 'Failed to prepare TIFF files: $e',
+            id: 'Berkas TIFF tidak dapat dibaca. Pilih ulang berkasnya, lalu coba lagi.',
+            en: 'The TIFF files could not be read. Select them again, then retry.',
             listen: false,
           );
         });
@@ -561,8 +561,8 @@ class _UploadScreenState extends State<UploadScreen> {
         _uploadCancelToken = null;
         _uploadError = LocaleProvider.tr(
           context,
-          id: 'Tidak dapat membaca arsip terpilih: $e',
-          en: 'Could not read selected archive: $e',
+          id: 'Berkas yang dipilih tidak dapat dibaca. Pilih ulang berkasnya, lalu coba lagi.',
+          en: 'The selected file could not be read. Select it again, then retry.',
           listen: false,
         );
       });

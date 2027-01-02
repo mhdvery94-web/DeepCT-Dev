@@ -22,7 +22,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # - Perbaikan bug/patch: 2.0.1+23, 2.0.2+24, ...
 # Angka setelah `+` (versionCode) wajib selalu bertambah (+1) di setiap rilis
 # agar Android mengizinkan pembaruan langsung tanpa hapus aplikasi lama.
-version: 2.2.0+25
+version: 2.3.0+26
 
 environment:
   sdk: ^3.12.2
