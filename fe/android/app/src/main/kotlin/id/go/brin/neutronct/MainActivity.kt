@@ -39,6 +39,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         ensureNotificationChannels()
         AppUpdates.register(this, flutterEngine.dartExecutor.binaryMessenger)
+        TransferService.register(this, flutterEngine.dartExecutor.binaryMessenger)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->

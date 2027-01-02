@@ -9,8 +9,8 @@ import 'app_language.dart';
 ///
 /// Kept equal to `version:` in pubspec.yaml by `test/app_update_test.dart`.
 abstract final class AppVersion {
-  static const String name = '2.3.0';
-  static const int code = 26;
+  static const String name = '2.4.0';
+  static const int code = 27;
 }
 
 /// A small file that turns the installed build into the new one.

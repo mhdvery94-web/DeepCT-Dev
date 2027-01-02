@@ -13,6 +13,7 @@ import '../../services/api_client.dart';
 import '../../services/locale_provider.dart';
 import '../../services/me_service.dart';
 import '../../services/prediction_service.dart';
+import '../../services/transfer_guard.dart';
 import '../../services/upload_resume_store.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/archive_source.dart';
@@ -480,7 +481,12 @@ class _UploadScreenState extends State<UploadScreen> {
     });
   }
 
-  Future<void> _submit({bool resuming = false}) async {
+  /// Uploads, then runs the model. Both belong to one transfer, so the run
+  /// still starts when the upload finishes with the screen off.
+  Future<void> _submit({bool resuming = false}) =>
+      TransferGuard.upload(() => _uploadAndRun(resuming: resuming));
+
+  Future<void> _uploadAndRun({required bool resuming}) async {
     final source = _source;
     final model = _selectedModel;
     final pending = _pending;

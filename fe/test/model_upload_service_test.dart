@@ -23,6 +23,9 @@ class RangedSource implements ArchiveSource {
 }
 
 void main() {
+  // Uploads keep the app alive through a platform channel.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('native hash reads bounded ranges and verifies whole digest', () async {
     final bytes = Uint8List(4 * 1024 * 1024 + 33)
       ..setAll(0, [137, 72, 68, 70, 13, 10, 26, 10]);

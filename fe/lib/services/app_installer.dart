@@ -10,6 +10,7 @@ import 'api_client.dart';
 import 'apk_patch.dart';
 import 'app_language.dart';
 import 'app_update.dart';
+import 'transfer_guard.dart';
 
 /// Gets a new version onto the phone without leaving the app.
 ///
@@ -48,7 +49,12 @@ class AppInstaller {
   Future<File?> prepare(
     AppRelease release, {
     required bool Function(double? share) onProgress,
-  }) async {
+  }) => TransferGuard.download(() => _prepare(release, onProgress));
+
+  Future<File?> _prepare(
+    AppRelease release,
+    bool Function(double? share) onProgress,
+  ) async {
     final folder = await _folder();
     final apk = File('${folder.path}/deepct-ai.apk');
     if (await apk.exists() && await _sha256(apk.path) == release.sha256) return apk;

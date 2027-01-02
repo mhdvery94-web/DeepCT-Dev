@@ -15,6 +15,7 @@ import '../utils/frame_preview_cache.dart';
 import 'api_client.dart';
 import 'app_language.dart';
 import 'secure_store.dart';
+import 'transfer_guard.dart';
 import 'upload_resume_store.dart';
 
 /// Result of a completed download, already verified against the checksum the
@@ -456,6 +457,15 @@ class PredictionService {
     required int id,
     required String jobId,
     String type = 'results',
+    void Function(double progress)? onProgress,
+  }) => TransferGuard.download(
+    () => _download(id: id, jobId: jobId, type: type, onProgress: onProgress),
+  );
+
+  Future<DownloadedArchive> _download({
+    required int id,
+    required String jobId,
+    required String type,
     void Function(double progress)? onProgress,
   }) async {
     final result = await _api.getStream(

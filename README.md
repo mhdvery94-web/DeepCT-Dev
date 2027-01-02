@@ -5,7 +5,7 @@ Platform multi-model deep learning tomografi komputasi (CT) BRIN untuk interpola
 > **Catatan Arsitektur Aktual (1 Januari 2027):**
 > - Seluruh jalur **Vercel** (Next.js & Flutter Web), **ngrok**, **Redis**, **asisten LLM/Ollama**, dan **e-GPU RTX 5070 Ti** sudah dinonaktifkan/dihapus dari produksi.
 > - Produksi berjalan mandiri (*self-hosted*) di **Raspberry Pi 5 (NVMe 1 TB + Samba SMB3 `[deepct-nas]`)** di balik **Cloudflare Tunnel → Caddy `:8088`**, dengan inferensi GPU di **ASUS TUF F15 (NVIDIA RTX 4060 8 GB)** melalui Ethernet langsung (`10.10.10.x`), Wi-Fi, dan NetBird VPN.
-> - Rilis web, backend, dan APK Android (**`v2.3.0+26`**) diotomatisasi penuh melalui **GitHub Actions** (`develop` → `main` di `mhdvery94-web/DeepCT-Dev`). Lihat [AGENTS.md](AGENTS.md) untuk panduan serah-terima lengkap.
+> - Rilis web, backend, dan APK Android (**`v2.4.0+27`**) diotomatisasi penuh melalui **GitHub Actions** (`develop` → `main` di `mhdvery94-web/DeepCT-Dev`). Lihat [AGENTS.md](AGENTS.md) untuk panduan serah-terima lengkap.
 
 ## Komponen
 
@@ -13,7 +13,7 @@ Platform multi-model deep learning tomografi komputasi (CT) BRIN untuk interpola
 |---|---|
 | `be/` | Laravel 12 API (PHP 8.2, Octane/RoadRunner, MariaDB 10.11, driver queue/cache/session `database`), autentikasi Sanctum, multi-model (`frame_interpolation` & `sinogram_restoration`), pilihan `scan_type` (`auto`/`180`/`360`), serta endpoint rilis APK otomatis (`/api/mobile-app/latest`) |
 | `fe_web/` | Portal web **Next.js `16.5.3`** (`0 vulnerabilities`, 26 rute), self-hosted di Raspberry Pi 5 di balik Caddy `:8088`, BFF cookie HTTP-only, Kebijakan Privasi (UU PDP No. 27/2022), serta tombol unduh APK Android otomatis dari portal |
-| `fe/` | Aplikasi mobile Flutter Android (SDK `3.44.9`), saat ini versi **`2.3.0+26`** (`fe/pubspec.yaml`); dibangun dan diterbitkan otomatis oleh GitHub Actions ke GitHub Release `latest` dan `/api/mobile-app/latest` |
+| `fe/` | Aplikasi mobile Flutter Android (SDK `3.44.9`), saat ini versi **`2.4.0+27`** (`fe/pubspec.yaml`); dibangun dan diterbitkan otomatis oleh GitHub Actions ke GitHub Release `latest` dan `/api/mobile-app/latest` |
 | `deepct-model-server/` | Layanan inferensi FastAPI + TensorFlow STU-Net (`tomography-ai.service`, port `:8000` di ASUS TUF RTX 4060) |
 | `sinogram-model-server/` | Layanan inferensi FastAPI + PyTorch NAFNet-48 Sinogram (`sinogram-model-server.service`, port `:8020` di ASUS TUF RTX 4060, `GPU_MEM_MIB=3000`, mendukung `?scan=auto|180|360`) |
 | `.github/workflows/` | Pipeline CI/CD Node 24: `web-next.yml` (deploy Next.js ke Raspi) dan `release.yml` (tes, build APK, deploy backend Raspi, publikasi GitHub Release & portal web) |
@@ -23,7 +23,7 @@ Platform multi-model deep learning tomografi komputasi (CT) BRIN untuk interpola
 
 | Dokumen | Isi |
 |---|---|
-| [AGENTS.md](AGENTS.md) | Panduan serah-terima agent, status aktual, alur commit/push CI/CD, dan aturan versi APK `2.3.0+26` |
+| [AGENTS.md](AGENTS.md) | Panduan serah-terima agent, status aktual, alur commit/push CI/CD, dan aturan versi APK `2.4.0+27` |
 | [Arsitektur](docs/ARCHITECTURE.md) | Komponen aktual Hybrid Cloud-NAS, alur multi-model, keamanan, dan provenance |
 | [API](docs/API.md) | Auth, chunked upload, multi-model, rilis APK, dan resource pengguna/admin |
 | [Operasi](docs/OPERATIONS.md) | Produksi Raspi 5 + TUF + Samba SMB3, backup/pemulihan, dan diagnosis |

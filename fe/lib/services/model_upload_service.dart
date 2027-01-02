@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import '../utils/archive_source.dart';
 import 'api_client.dart';
 import 'app_language.dart';
+import 'transfer_guard.dart';
 
 /// A model upload that cannot continue, worded for the person uploading.
 class ModelUploadError extends StateError {
@@ -186,7 +187,17 @@ class ModelUploadService {
     void Function(int) hashing,
     void Function(int) progress, {
     CancelToken? cancellation,
-  }) async {
+  }) => TransferGuard.upload(
+    () => _upload(source, original, hashing, progress, cancellation),
+  );
+
+  Future<Map<String, dynamic>> _upload(
+    ArchiveSource source,
+    Map<String, dynamic> original,
+    void Function(int) hashing,
+    void Function(int) progress,
+    CancelToken? cancellation,
+  ) async {
     _url(original['upload_url']);
     final digest = await hash(source, hashing, cancellation: cancellation);
     final manifest = original['manifest'] as Map;
